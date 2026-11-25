@@ -13,7 +13,7 @@ Shopier satışlarını Paraşüt'e otomatik aktarmak. Araya üçüncü parti en
 
 ## Mimari
 ```
-Shopier webhook (order.created)            [henüz bağlanmadı, bkz. Sıradaki adımlar]
+Shopier webhook (order.created)            [Aşama 1: yalnızca teşhis, bkz. Sıradaki adımlar]
   → Cloudflare Worker: https://<worker>.<hesap>.workers.dev/shopier/webhook
       1. HMAC imza doğrulama
       2. Idempotency kontrolü (KV: order:<id>)
@@ -22,11 +22,12 @@ Shopier webhook (order.created)            [henüz bağlanmadı, bkz. Sıradaki 
 
 Admin paneli (Basic Auth): geçmiş siparişler için aynı 1a/1b akışını önizleme + onayla çalıştırır.
 ```
-Stack: Cloudflare Workers + TypeScript, KV namespace (binding `TOKENS`), Durable Object `ParasutTokenStore` (binding `PARASUT_TOKEN_STORE`), haftalık cron. Wrangler ile deploy.
+Stack: Cloudflare Workers + TypeScript, KV namespace (binding `TOKENS`), Durable Object `ParasutTokenStore` (binding `PARASUT_TOKEN_STORE`), iki cron (haftalık token canlı tutma, günlük güvenlik ağı). Wrangler ile deploy.
 
 ## Mevcut durum
 - Paraşüt OAuth (PKCE + Durable Object token deposu), 1a (müşteri), 1b (taslak fatura), fatura durumu ve admin paneli çalışıyor; gerçek siparişlerle doğrulandı.
-- `/shopier/webhook` şu an **yalnızca kişisel veri içermeyen bir özet loglar** (header adları, imza formatı, gövde alan yolları) ve hiçbir işlem yapmaz. İmza doğrulama ve otomatik işleme yazılmadı.
+- `/shopier/webhook` **Aşama 1 (teşhis)**: hiçbir işlem yapmaz, her zaman 200 döner. Loglar (`shopier.webhook.received`, `shopier.webhook.diagnosis`): header adları, gövde alan yolları, HMAC'in hangi anahtar biçimi/encoding kombinasyonuyla tuttuğu (`utf8/hex` gibi; değer yok), sipariş ID'si olabilecek alan yolları ve yalnızca imza tuttuysa `GET /orders/{id}` HTTP durumu (`src/shopier/webhook-diagnose.ts`). İmza doğrulama ve otomatik işleme (Aşama 2) gerçek bir olay görülünce yazılacak.
+- Günlük güvenlik ağı cron'u (`0 5 * * *`, `src/automation/daily-sweep.ts`): son 7 günün KV'de faturası kayıtlı olmayan ödenmiş siparişleri için 1a + 1b'yi panelle aynı kodla çalıştırır; çalıştırma başına en fazla 8 sipariş (Free plan 50 alt istek), kalanlar ertesi gün. Sonuç `sweep.done` logunda.
 - Shopier tarafı: "listelenmeyen uygulama", yalnızca okuma izinleri, webhook olayları `order.created`, `refund.requested`, `refund.updated`. Kimlik doğrulama Kişisel Erişim Anahtarı (PAT) ile; Shopier OAuth akışı kullanılmıyor.
 
 ## Shopier API: bildiklerimiz ve teyit edilmesi gerekenler
@@ -96,6 +97,6 @@ Kaynak: `https://devhub.parasut.com/openapi.json` (API V4 4.1.0) ve `/oauth-rehb
 - "TEYİT EDİLMEDİ" / "BİLİNMİYOR" işaretli konularda varsayım yapılmaz.
 
 ## Sıradaki adımlar
-1. Webhook: gerçek bir `order.created` ile imza encoding'ini ve payload şeklini gör; imza doğrulamayı yaz; siparişi PAT ile teyit edip 1a + 1b'yi otomatik çalıştır.
+1. Webhook Aşama 2: ilk gerçek `order.created`'ın `shopier.webhook.diagnosis` logundan imza biçimini, sipariş ID yolunu ve `GET /orders/{id}`'nin çalışıp çalışmadığını oku; teşhis kodunu tek biçimli imza doğrulamayla değiştir; siparişi PAT ile teyit edip 1a + 1b'yi otomatik çalıştır (sipariş başına kilitle eşzamanlı teslimatta mükerrer müşteriyi önle).
 2. Hata bildirimi (kanal seçilmedi: e-posta, Telegram vb.).
 3. İsteğe bağlı: tahsilat kaydı, indirimli siparişler, iade faturası.

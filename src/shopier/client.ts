@@ -48,6 +48,16 @@ export class ShopierClient {
 		return { orders: body, totalPages: Number.isFinite(totalPages) && totalPages > 0 ? totalPages : 1 };
 	}
 
+	/**
+	 * GET /orders/{id}. Bu uç TEYİT EDİLMEDİ: şimdilik yalnızca webhook
+	 * teşhisinde (Aşama 1) çalışıp çalışmadığını görmek için kullanılıyor.
+	 */
+	async getOrder(id: string): Promise<unknown> {
+		if (!/^\d+$/.test(id)) throw new Error('Geçersiz sipariş ID');
+		const res = await this.get(`${SHOPIER_API_BASE}/orders/${id}`);
+		return res.json();
+	}
+
 	/** Tüm sayfalar (güvenlik sınırı: 20 sayfa). */
 	async listAllOrders(limit = 50): Promise<unknown[]> {
 		const all: unknown[] = [];

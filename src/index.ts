@@ -21,7 +21,10 @@ import { createParasutClient } from './parasut/factory';
 import { type CompleteAuthorizationResult, getTokenStore } from './parasut/token-store';
 import { isAuthorizedAdmin, isSameOriginPost, unauthorizedResponse } from './security';
 import { ShopierClient } from './shopier/client';
+import { parseShopierOrder } from './shopier/types';
+import { diagnoseWebhook } from './shopier/webhook-diagnose';
 import { describeWebhookForLog } from './shopier/webhook-log';
+import { runDailySweep } from './automation/daily-sweep';
 
 export { ParasutTokenStore } from './parasut/token-store';
 
@@ -253,8 +256,56 @@ async function adminContactDefaults(req: Request, url: URL, env: Env): Promise<R
 	return html(renderContactDefaultsPage(outcomes, apply, defaults));
 }
 
+/**
+ * POST /shopier/webhook, Aşama 1 (teşhis). İmza encoding'i ve payload şekli
+ * TEYİT EDİLMEDİ; hiçbir işlem yapılmaz, her zaman 200 dönülür. Loga yalnızca
+ * alan yolları, hangi imza biçiminin tuttuğu ve GET /orders/{id} HTTP durumu yazılır.
+ */
+async function shopierWebhook(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+	const rawBody = new Uint8Array(await req.arrayBuffer());
+	const headers = new Headers(req.headers);
+	console.log('shopier.webhook.received', describeWebhookForLog(headers, new TextDecoder().decode(rawBody)));
+	const shopier = new ShopierClient({ pat: env.SHOPIER_PAT });
+	ctx.waitUntil(
+		diagnoseWebhook(rawBody, headers, {
+			token: env.SHOPIER_WEBHOOK_TOKEN,
+			getOrder: (id) => shopier.getOrder(id),
+			parseOrder: parseShopierOrder,
+		})
+			.then((d) => console.log('shopier.webhook.diagnosis', d))
+			.catch((err: unknown) => console.error('shopier.webhook.diagnosis failed', { error: errorName(err) })),
+	);
+	return new Response('ok');
+}
+
+/** Günlük cron: son günlerin faturası olmayan siparişleri için 1a + 1b. */
+async function dailySweep(env: Env): Promise<void> {
+	if (!(await getTokenStore(env).status()).linked) {
+		console.warn('sweep.skipped', { reason: 'parasut_not_linked' });
+		return;
+	}
+	const vatRate = parseVatRate(env.VAT_RATE);
+	if (vatRate === null) {
+		console.error('sweep.skipped', { reason: 'invalid_vat_rate' });
+		return;
+	}
+	const shopier = new ShopierClient({ pat: env.SHOPIER_PAT });
+	const summary = await runDailySweep({
+		listOrders: () => shopier.listAllOrders(),
+		kv: env.TOKENS,
+		parasut: createParasutClient(env),
+		vatRate,
+		contactDefaults: contactDefaultsFromEnv(env),
+	});
+	console.log('sweep.done', summary);
+}
+
+/** wrangler.jsonc → triggers.crons ile aynı olmalı. */
+export const CRON_KEEPALIVE = '0 3 * * 1';
+export const CRON_DAILY_SWEEP = '0 5 * * *';
+
 export default {
-	async fetch(req, env, _ctx): Promise<Response> {
+	async fetch(req, env, ctx): Promise<Response> {
 		const url = new URL(req.url);
 		const path = url.pathname.replace(/\/+$/, '') || '/';
 
@@ -279,17 +330,15 @@ export default {
 			return new Response(null, { status: 301, headers: { Location: '/admin/contacts/defaults' } });
 		}
 
-		// Shopier webhook: 2. adımda (imza doğrulama + idempotency + 1a) yazılacak.
-		// Şimdilik yalnızca kişisel veri içermeyen bir özet loglanıyor ve hiçbir işlem yapılmıyor.
-		if (path === '/shopier/webhook' && req.method === 'POST') {
-			const body = await req.text();
-			console.log('shopier.webhook.received', describeWebhookForLog(req.headers, body));
-			return new Response('ok');
-		}
+		if (path === '/shopier/webhook' && req.method === 'POST') return shopierWebhook(req, env, ctx);
 		return new Response('not found', { status: 404 });
 	},
 
-	async scheduled(_controller, env, ctx): Promise<void> {
+	async scheduled(controller, env, ctx): Promise<void> {
+		if (controller.cron === CRON_DAILY_SWEEP) {
+			ctx.waitUntil(dailySweep(env).catch((err: unknown) => console.error('sweep.failed', { error: errorName(err) })));
+			return;
+		}
 		ctx.waitUntil(
 			getTokenStore(env)
 				.keepAlive()

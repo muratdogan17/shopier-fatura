@@ -10,6 +10,7 @@ Shopier siparişlerinden **Paraşüt**'te müşteri ve **taslak satış faturas�
 - **Taslak fatura (Faz 1b):** Faturası olmayan siparişler için KDV dahil Shopier fiyatlarından taslak satış faturası oluşturur; kargo ayrı satır. Shopier ürünlerini `SHOPIER-<ürün ID>` koduyla Paraşüt ürünlerine eşler, yoksa oluşturur.
 - **Fatura durumu:** Her siparişin Paraşüt'te faturası var mı, resmileşti mi gösterir (elle kesilmiş faturaları da Sipariş No ya da müşteri + tutarla eşleştirir).
 - **Eksik müşteri bilgileri:** Boş TCKN/VKN ve il/ilçe alanlarını ayarlanabilir varsayılanlarla doldurur; dolu alanlara dokunmaz.
+- **Günlük güvenlik ağı:** Her sabah 08:00'de (TR) son 7 günün faturası olmayan ödenmiş siparişleri için müşteri + taslak fatura oluşturur.
 - **Admin paneli:** TailAdmin görünümlü, JavaScript'siz, Basic Auth korumalı. Her yazma işlemi önce **deneme modunda** açılır, önce tek kayıtla denenebilir.
 
 ## Güvenlik ve gizlilik
@@ -86,7 +87,7 @@ Tarayıcıda `https://<worker>/parasut/oauth/start` adresini açın (kullanıcı
 
 ## Sınırlamalar
 
-- **Webhook henüz bağlı değil:** yeni siparişler panelden işlenir. `/shopier/webhook` şimdilik yalnızca kişisel veri içermeyen bir özet loglar.
+- **Webhook henüz işlem yapmıyor:** `/shopier/webhook` şimdilik yalnızca imza biçimini ve payload şeklini teşhis eder (kişisel veri loglanmaz). Yeni siparişler panelden ya da günlük cron'la işlenir.
 - İndirimli siparişlere ve TL dışı siparişlere fatura açılmaz (elle kesilmesi için listelenir).
 - Tahsilat (ödeme) kaydı oluşturulmaz; faturalar Paraşüt'te "ödenmemiş" görünür.
 - Paraşüt faturası alıcı bilgilerini kendi üzerinde kopya olarak tutar: müşteri kartını sonradan güncellemek mevcut faturaları değiştirmez.

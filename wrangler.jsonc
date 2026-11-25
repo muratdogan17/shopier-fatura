@@ -44,8 +44,10 @@
 	},
 	// Haftalık Paraşüt token yenileme (offline refresh token 30 gün kullanılmazsa düşer).
 	// Pazartesi 03:00 UTC = 06:00 TR.
+	// Günlük güvenlik ağı (son 7 günün faturası olmayan siparişleri için 1a + 1b): 05:00 UTC = 08:00 TR.
+	// Değiştirirseniz src/index.ts → CRON_KEEPALIVE / CRON_DAILY_SWEEP ile aynı tutun.
 	"triggers": {
-		"crons": ["0 3 * * 1"]
+		"crons": ["0 3 * * 1", "0 5 * * *"]
 	}
 	/**
 	 * Smart Placement
