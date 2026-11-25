@@ -1,0 +1,25 @@
+{
+  "name": "shopier-fatura",
+  "version": "0.0.0",
+  "description": "Shopier siparişlerinden Paraşüt'te müşteri ve taslak satış faturası oluşturan Cloudflare Worker",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "build:css": "node scripts/build-admin-css.mjs",
+    "deploy": "npm run build:css && wrangler deploy",
+    "dev": "npm run build:css && wrangler dev",
+    "start": "npm run build:css && wrangler dev",
+    "test": "vitest",
+    "cf-typegen": "wrangler types"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.4.3",
+    "@tailwindcss/cli": "^4.3.5",
+    "@tailwindcss/forms": "^0.5.11",
+    "@types/node": "^26.6.6",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.5.2",
+    "vitest": "~5.0.3",
+    "wrangler": "^4.168.0"
+  }
+}

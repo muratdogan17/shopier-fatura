@@ -1,0 +1,101 @@
+# shopier-fatura: Proje Bağlamı (geliştirici / AI asistan notları)
+
+Kullanım ve kurulum için `README.md`. Bu dosya kodu değiştirecek kişi (ya da AI asistanı) için: kurallar, API bulguları ve tasarım kararları.
+
+## Amaç
+Shopier satışlarını Paraşüt'e otomatik aktarmak. Araya üçüncü parti entegratör girmez: Shopier ile Paraşüt tek bir Cloudflare Worker üzerinden doğrudan bağlanır.
+
+## Kapsam (Faz 1)
+- **1a:** Shopier siparişinin müşterisini Paraşüt'te bul ya da oluştur. Varsa tekrar oluşturma, mevcut kaydı kullan.
+- **1b:** Aynı sipariş için Paraşüt'te **taslak** satış faturası oluştur. Resmileştirme YOK.
+- Resmileştirme (e-Arşiv/e-Fatura), gönderim ve fatura zamanlaması kullanıcıda kalır (Paraşüt arayüzünden).
+- Kapsam dışı: e-Arşiv resmileştirme, internet satışı ek alanları, iade faturası, GİB portal entegrasyonu, tahsilat kaydı.
+
+## Mimari
+```
+Shopier webhook (order.created)            [henüz bağlanmadı, bkz. Sıradaki adımlar]
+  → Cloudflare Worker: https://<worker>.<hesap>.workers.dev/shopier/webhook
+      1. HMAC imza doğrulama
+      2. Idempotency kontrolü (KV: order:<id>)
+      3. Siparişi Shopier API'den PAT ile yeniden teyit et
+      4. Paraşüt: müşteri bul/oluştur (1a) → satış faturası taslağı oluştur (1b)
+
+Admin paneli (Basic Auth): geçmiş siparişler için aynı 1a/1b akışını önizleme + onayla çalıştırır.
+```
+Stack: Cloudflare Workers + TypeScript, KV namespace (binding `TOKENS`), Durable Object `ParasutTokenStore` (binding `PARASUT_TOKEN_STORE`), haftalık cron. Wrangler ile deploy.
+
+## Mevcut durum
+- Paraşüt OAuth (PKCE + Durable Object token deposu), 1a (müşteri), 1b (taslak fatura), fatura durumu ve admin paneli çalışıyor; gerçek siparişlerle doğrulandı.
+- `/shopier/webhook` şu an **yalnızca kişisel veri içermeyen bir özet loglar** (header adları, imza formatı, gövde alan yolları) ve hiçbir işlem yapmaz. İmza doğrulama ve otomatik işleme yazılmadı.
+- Shopier tarafı: "listelenmeyen uygulama", yalnızca okuma izinleri, webhook olayları `order.created`, `refund.requested`, `refund.updated`. Kimlik doğrulama Kişisel Erişim Anahtarı (PAT) ile; Shopier OAuth akışı kullanılmıyor.
+
+## Shopier API: bildiklerimiz ve teyit edilmesi gerekenler
+developer.shopier.com otomatik erişimi engelliyor. İlk bilgiler resmi olmayan SDK'lardan (AdisGroup/shopier-go, tugcebostan/woocommerce-shopier-integration) çıkarıldı; "teyit edildi" yazanlar gerçek API yanıtlarıyla doğrulandı.
+- Auth: `Authorization: Bearer <PAT>` (teyit edildi).
+- Base URL: `https://api.shopier.com/v1` (teyit edildi: `GET /orders` → HTTP 200).
+- Sipariş listesi: `GET /orders?page=&limit=` (teyit edildi; `limit=50` çalışıyor). Yanıt doğrudan sipariş dizisi.
+- Sipariş detayı: `GET /orders/{id}` (TEYİT EDİLMEDİ).
+- Pagination header'ları: `Shopier-Pagination-Page`, `-Limit`, `-Total-Pages`, `-Total-Items` (teyit edildi). 429'da `Retry-After` (TEYİT EDİLMEDİ).
+- Sipariş şekli (gerçek siparişlerin alan özeti, değerler görülmeden; tipler `src/shopier/types.ts`):
+  - Müşteri bilgisi `shippingInfo` altında: `firstName`, `lastName`, `email`, `phone`, `address`, `city`, `district`, `postcode`, `state`, `country`, `company`, `nationalId`.
+  - Gözlenen siparişlerde `billingInfo` boş nesne → shipping kullanılıyor. `city`, `district`, `nationalId` boş; `email` dolu; `company` dolu ama içeriği BİLİNMİYOR (Paraşüt'e gönderilmiyor).
+  - Telefon formatı `+99 999 999 99 99` (ülke kodu dahil). Tarih `YYYY-MM-DDTHH:MM:SS+0300`. ID 9 haneli string.
+  - Tutarlar string (`"999.99"`): `totals.{subtotal,discount,shipping,total}`, `lineItems[].{price,total}`. `lineItems[].quantity` sayı.
+  - Gözlenen değerler: `status` `fulfilled`, `paymentStatus` `paid`, `paymentMethod` `creditCard`/`debitCard`, `currency` `TRY`, `lineItems[].type` `digital`.
+  - Vergi numarası / vergi dairesi alanı yok → kurumsal alıcı tespit edilemiyor, tüm müşteriler `person`.
+- Webhook imzası: `Shopier-Signature` header'ı, ham gövde üzerinden HMAC-SHA256, anahtar webhook token'ı (TEYİT EDİLMEDİ). Encoding (hex/base64) BİLİNMİYOR. Webhook payload şekli BİLİNMİYOR.
+
+## Paraşüt API v4
+Kaynak: `https://devhub.parasut.com/openapi.json` (API V4 4.1.0) ve `/oauth-rehberi`. `apidocs.parasut.com` devhub'a yönleniyor.
+- Başvuru: devhub'da "Paraşüt Kullanıcısıyım". **Temel** paket: ücretsiz, 10 istek/10 sn, 25.000 istek/ay, 1 firma, staging YOK (doğrudan prod şirkette çalışılır).
+- Auth: OAuth2 **Authorization Code + PKCE (S256)**, confidential client. Password ve client_credentials grant'ı YOK.
+  - Token ucu: `https://id.parasut.com/realms/parasut/protocol/openid-connect/token` (form-urlencoded). Scope: `openid offline_access`.
+  - Redirect URI başvuruda kaydedilir ve **sonradan değiştirilemez**. Kod bunu `/parasut/oauth/start` isteğinin kökeninden türetir (`<köken>/parasut/oauth/callback`) ve yetkilendirme kaydında saklar; Worker her zaman başvuruda kayıtlı alan adından açılmalı.
+  - Access token ~5 dk, refresh token 30 gün (her yenilemede sıfırlanır, 30 gün kullanılmazsa düşer). Refresh token **rotasyonlu**. `400 invalid_grant` → yeniden yetkilendirme.
+- Token'lar KV yerine **Durable Object**'te: rotasyonlu refresh token + KV'nin eventual consistency'si eşzamanlı yenilemede token kaybına yol açabilir. Haftalık cron (`0 3 * * 1`) token'ı canlı tutar.
+- Rate limit pakete bağlı. 429'da bekleme süresi "yanıtta" deniyor ama header adı dokümanda yok; kod `Retry-After` varsa ona, yoksa 10 sn'ye uyar.
+- İstemci izin listesiyle çalışır (`src/parasut/client.ts`). Resmileştirme uçları (`e_archives`, `e_invoices`, `e_smms`) listede yok ve **eklenmeyecek**.
+- Hata gövdeleri dokümandan farklı gelebiliyor (ör. `title` olmadan yalnızca `detail`); `ParasutApiError` bunları maskeleyerek okur.
+- Contacts arama filtreleri: `filter[email]`, `filter[name]`, `filter[tax_number]`, `filter[tax_office]`, `filter[city]`, `filter[account_type]`. **Telefon filtresi yok.** Tam/kısmi eşleşme dokümanda yok; sonuçlar kodda tam eşleşmeye göre süzülür.
+- Contacts oluşturma: zorunlu `name`, `account_type`; `contact_type` `person`/`company`. `PUT /contacts/{id}`'nin gönderilmeyen alan/ilişkileri silip silmediği dokümanda yok → güncellemede tüm yazılabilir alanlar geri gönderilir, ilişkili kayıtlara dokunulmaz.
+- Satış faturası alıcı bilgilerini (`tax_number`, `billing_address`, `city`, `district`…) **kendi üzerinde kopya** olarak tutar; müşteri kartı sonradan değişince mevcut faturalar değişmez.
+- Fatura satırlarında ürün (product) ilişkisi **ZORUNLU** (teyit edildi: ürünsüz satıra 422 "Ürün/hizmet doldurulmalı"; spec'te zorunlu görünmüyor).
+- `external_reference_key` **UUID** olmalı; aynı anahtarla ikinci fatura 422 + `meta.sales_invoice_id` ile reddedilir.
+
+## Müşteri eşleme kuralları (1a)
+- Tekilleştirme anahtarı: e-posta (trim + lowercase). E-posta yoksa telefon (yalnızca rakamlar, ülke kodu açıkça yazılmış olmalı; varsayılan ülke kodu eklenmez). İkisi de yoksa kayıt oluşturulmaz, raporlanır.
+- Sıra: çalıştırma içi önbellek → KV `contact:<anahtar>` → Paraşüt'te e-postayla arama → oluştur ve eşlemeyi KV'ye yaz.
+- Yalnızca telefonu olan müşteri: Paraşüt'te telefonla arama yok; KV'de yoksa oluşturulur (KV kaydı kaybolursa mükerrer müşteri riski kabul edildi).
+- Ad, adres, il/ilçe billing bilgisinden; billing boşsa shipping'den.
+- Varsayılanlar (wrangler var): TCKN/VKN gelmezse `DEFAULT_TAX_NUMBER`; il ve ilçe **ikisi de** boşsa `DEFAULT_CITY` / `DEFAULT_DISTRICT` (biri doluysa uygulanmaz). Paraşüt'te dolu olan alanın üzerine asla yazılmaz.
+- Kurumsal alıcı (vergi no ve unvan varsa) ayrı tip olmalı; Shopier'de vergi no alanı olmadığı için şu an hep `person`.
+
+## Satış faturası kuralları (1b)
+- Shopier fiyatları KDV dahil; net birim fiyat = brüt / (1 + KDV/100), 6 ondalık. KDV oranı wrangler var `VAT_RATE`; kargo satırı aynı oranı kullanır. Paraşüt'ün hesapladığı toplamın Shopier toplamıyla tuttuğu gerçek faturayla teyit edildi; yine de her oluşturmada karşılaştırılır (`invoiceTotalMatches`).
+- Kargo ayrı satır. İndirimli sipariş (`totals.discount` ≠ 0), TL dışı para birimi ve tutarı tutmayan sipariş atlanır ("elle kesin").
+- Düzenleme ve vade tarihi = sipariş tarihi (TR yerel). `order_no` = Shopier sipariş ID, `order_date` = sipariş tarihi, açıklama `Shopier sipariş <id>`.
+- Ürün eşlemesi (`src/invoices/products.ts`): Paraşüt ürün kodu `SHOPIER-<shopierProductId>`, kargo `SHOPIER-KARGO`. Sıra: KV `product:<kod>` → `GET /products?filter[code]=` (tam eşleşme) → yoksa `POST /products` (ad = Shopier ürün adı, `vat_rate` = VAT_RATE, `inventory_tracking: false`). Önizlemede ürün oluşturulmaz.
+- Idempotency: `external_reference_key` = sipariş ID'sinden UUIDv5. Paraşüt'ün tekrar reddinde dönen fatura ID'si KV `order:<id>` kaydına `invoiceId` olarak yazılır.
+- Yalnızca "Faturası yok" durumundaki siparişlere fatura açılır; eşleşen faturası olan ve "Kontrol et" çıkanlar atlanır.
+- Fatura taslak kalır; resmileştirme ve tahsilat yapılmaz.
+
+## Admin arayüzü
+- `/admin` (genel durum), `/admin/invoices` (fatura durumu), `/admin/invoices/create`, `/admin/backfill`, `/admin/contacts/defaults` (eksik müşteri bilgileri). Hepsi Basic Auth (`admin` / `ADMIN_PASSWORD`); POST'lar yalnızca aynı kökenden (Origin; Origin `null` ise `Sec-Fetch-Site: same-origin`). Her yazma işlemi önce deneme modunda açılır.
+- Fatura durumu eşleştirmesi: önce faturanın `order_no` alanı; yoksa aynı müşteride sipariş tarihinde/sonrasında düzenlenmiş ve `net_total`'ı sipariş toplamına eşit fatura; tek anlamlı değilse "Kontrol et". Resmileşme: `active_e_document` dolu.
+- `Referrer-Policy: no-referrer` KULLANMAYIN: form POST'larında tarayıcı Origin'i `null` gönderir.
+- Görünüm TailAdmin Free'den (MIT) uyarlandı: `src/admin/ui/`. Alpine.js yok, sayfalar JS'siz. CSS Tailwind v4 CLI ile `src/admin/ui/styles.generated.ts`'e derlenir (`npm run build:css`; `npm run deploy` otomatik çalıştırır). Sınıf adları kodda tam string olarak geçmeli.
+- Sayfalarda kişisel veri gösterilmez: yalnızca sipariş/contact ID'leri, tarih, tutar ve sonuç.
+
+## Mühendislik kuralları
+- Kişisel veri (ad, telefon, adres, TCKN, e-posta) loglanmaz. Sadece alan isimleri ve ID'ler. Dış servis hata metinleri `redactText` ile maskelenir.
+- Secret'lar yalnızca `wrangler secret` ile. Koda, wrangler.jsonc'a ya da repoya girmez.
+- Webhook'a hızlı 200 dön, ağır işi `ctx.waitUntil` ile yap (waitUntil yanıttan sonra en fazla 30 sn).
+- Idempotency: Shopier sipariş ID'si → KV kaydı ve fatura üzerinde referans. Aynı siparişe iki fatura kesilmemeli.
+- İmza ve şifre karşılaştırmaları constant-time.
+- POST istekleri 5xx/ağ hatasında tekrar denenmez (mükerrer kayıt riski).
+- "TEYİT EDİLMEDİ" / "BİLİNMİYOR" işaretli konularda varsayım yapılmaz.
+
+## Sıradaki adımlar
+1. Webhook: gerçek bir `order.created` ile imza encoding'ini ve payload şeklini gör; imza doğrulamayı yaz; siparişi PAT ile teyit edip 1a + 1b'yi otomatik çalıştır.
+2. Hata bildirimi (kanal seçilmedi: e-posta, Telegram vb.).
+3. İsteğe bağlı: tahsilat kaydı, indirimli siparişler, iade faturası.

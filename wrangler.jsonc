@@ -1,0 +1,78 @@
+/**
+ * For more details on how to configure Wrangler, refer to:
+ * https://developers.cloudflare.com/workers/wrangler/configuration/
+ */
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "shopier-fatura",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-11-23",
+	"observability": {
+		"enabled": true
+	},
+	"upload_source_maps": true,
+	"kv_namespaces": [
+		{
+			"binding": "TOKENS",
+			"id": "b6faa02412a546b580433c9972d43d69"
+		}
+	],
+	// Paraşüt OAuth token'ları. Refresh token her yenilemede değiştiği için
+	// KV yerine tek bir Durable Object'te, tek yazıcıyla tutuluyor.
+	"durable_objects": {
+		"bindings": [
+			{
+				"name": "PARASUT_TOKEN_STORE",
+				"class_name": "ParasutTokenStore"
+			}
+		]
+	},
+	"migrations": [
+		{
+			"tag": "v1",
+			"new_sqlite_classes": ["ParasutTokenStore"]
+		}
+	],
+	"vars": {
+		// Shopier'den TCKN gelmeyen müşterilere yazılan vergi/TC no (karar: 2026-11-24).
+		"DEFAULT_TAX_NUMBER": "11111111111",
+		// Shopier'den il ve ilçe ikisi de boş gelirse yeni müşteriye yazılır (karar: 2026-11-24).
+		"DEFAULT_CITY": "İstanbul",
+		"DEFAULT_DISTRICT": "Beyoğlu",
+		// Faz 1b: ürün ve kargo satırlarının KDV oranı (%). Shopier fiyatları KDV dahil (karar: 2026-11-24).
+		"VAT_RATE": "20"
+	},
+	// Haftalık Paraşüt token yenileme (offline refresh token 30 gün kullanılmazsa düşer).
+	// Pazartesi 03:00 UTC = 06:00 TR.
+	"triggers": {
+		"crons": ["0 3 * * 1"]
+	}
+	/**
+	 * Smart Placement
+	 * https://developers.cloudflare.com/workers/configuration/smart-placement/#smart-placement
+	 */
+	// "placement": {  "mode": "smart" }
+	/**
+	 * Bindings
+	 * Bindings allow your Worker to interact with resources on the Cloudflare Developer Platform, including
+	 * databases, object storage, AI inference, real-time communication and more.
+	 * https://developers.cloudflare.com/workers/runtime-apis/bindings/
+	 */
+	/**
+	 * Environment Variables
+	 * https://developers.cloudflare.com/workers/wrangler/configuration/#environment-variables
+	 * Note: Use secrets to store sensitive data.
+	 * https://developers.cloudflare.com/workers/configuration/secrets/
+	 */
+	// "vars": {  "MY_VARIABLE": "production_value" }
+	/**
+	 * Static Assets
+	 * https://developers.cloudflare.com/workers/static-assets/binding/
+	 */
+	// "assets": {  "directory": "./public/",  "binding": "ASSETS" }
+	/**
+	 * Service Bindings (communicate between multiple Workers)
+	 * https://developers.cloudflare.com/workers/wrangler/configuration/#service-bindings
+	 */
+	// "services": [  {   "binding": "MY_SERVICE",   "service": "my-service"  } ]
+}
