@@ -1,4 +1,4 @@
-import { esc, ICON } from './components';
+import { BUTTON_OUTLINE, esc, ICON } from './components';
 import styles from './styles.generated';
 
 export type NavKey = 'home' | 'invoices' | 'backfill' | 'contact-review' | 'contact-defaults';
@@ -27,6 +27,33 @@ function mobileNav(active: NavKey): string {
 
 const wordmark = `<a href="/admin" class="flex items-center gap-2.5"><span class="flex size-8 items-center justify-center rounded-lg bg-brand-500 text-sm font-semibold text-white">SP</span><span class="text-base font-semibold text-gray-800 dark:text-white/90">Shopier → Paraşüt</span></a>`;
 
+function documentHead(title: string): string {
+	return `<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>${esc(title)} · Shopier → Paraşüt</title>
+<script>if(matchMedia('(prefers-color-scheme: dark)').matches)document.documentElement.classList.add('dark')</script>
+<style>${styles}</style>
+</head>`;
+}
+
+/** Menüsüz tek kart sayfası (giriş). `content` güvenilir HTML olmalı. */
+export function renderBarePage(title: string, content: string): string {
+	return `${documentHead(title)}
+<body class="bg-gray-50 dark:bg-gray-900">
+<main class="flex min-h-screen items-center justify-center p-4">
+<div class="w-full max-w-md">
+<div class="mb-8 flex justify-center">${wordmark}</div>
+${content}
+</div>
+</main>
+</body>
+</html>`;
+}
+
 export interface LayoutOptions {
 	title: string;
 	active: NavKey;
@@ -42,16 +69,7 @@ export interface LayoutOptions {
  * çeviren tek satırlık bir betik var.
  */
 export function renderLayout({ title, active, body, headerExtra = '' }: LayoutOptions): string {
-	return `<!doctype html>
-<html lang="tr">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex,nofollow">
-<title>${esc(title)} · Shopier → Paraşüt</title>
-<script>if(matchMedia('(prefers-color-scheme: dark)').matches)document.documentElement.classList.add('dark')</script>
-<style>${styles}</style>
-</head>
+	return `${documentHead(title)}
 <body class="dark:bg-gray-900">
 <a class="sr-only" href="#main-content">Ana içeriğe geç</a>
 <div class="flex h-screen overflow-hidden">
@@ -68,7 +86,10 @@ export function renderLayout({ title, active, body, headerExtra = '' }: LayoutOp
 <div class="flex items-center justify-between gap-3 px-4 py-3 xl:px-6 xl:py-4">
 <div class="xl:hidden">${wordmark}</div>
 <p class="hidden text-sm text-gray-500 xl:block dark:text-gray-400">Shopier siparişlerinden Paraşüt kayıtları</p>
-<a href="/parasut/status" class="text-sm text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white">Bağlantı durumu (JSON)</a>
+<div class="flex items-center gap-4">
+<a href="/parasut/status" class="hidden text-sm text-gray-500 hover:text-gray-800 sm:inline dark:text-gray-400 dark:hover:text-white">Bağlantı durumu (JSON)</a>
+<form method="POST" action="/admin/logout"><button type="submit" class="${BUTTON_OUTLINE}">Çıkış</button></form>
+</div>
 </div>
 <nav class="no-scrollbar flex gap-1 overflow-x-auto border-t border-gray-100 px-3 py-2 xl:hidden dark:border-gray-800" aria-label="Yönetim menüsü">${mobileNav(active)}</nav>
 </header>

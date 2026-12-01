@@ -9,6 +9,7 @@ import {
 	renderDraftInvoicesPage,
 	renderHomePage,
 	renderInvoicesPage,
+	renderLoginPage,
 	renderMessagePage,
 } from './admin/pages';
 import { esc, LINK } from './admin/ui/components';
@@ -22,7 +23,8 @@ import { buildInvoiceReport } from './invoices/status';
 import { PARASUT_CALLBACK_PATH } from './parasut/config';
 import { createParasutClient } from './parasut/factory';
 import { type CompleteAuthorizationResult, getTokenStore } from './parasut/token-store';
-import { isAuthorizedAdmin, isSameOriginPost, unauthorizedResponse } from './security';
+import { isAdminPassword, isAuthorizedAdmin, isSameOriginPost, unauthorizedResponse } from './security';
+import { clearSessionCookieHeader, createSessionToken, safeNext, sessionCookieHeader } from './admin/session';
 import { ShopierClient } from './shopier/client';
 import { parseShopierOrder } from './shopier/types';
 import { diagnoseWebhook } from './shopier/webhook-diagnose';
@@ -73,9 +75,44 @@ function defaultSince(): string {
 	return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(d);
 }
 
-/** GET /parasut/oauth/start: Basic Auth arkasında; Paraşüt giriş ekranına yönlendirir. */
+/**
+ * GET/POST /admin/login: şifre doğrulanınca imzalı oturum çerezi verir.
+ * Şifre ve çerez değeri loglanmaz; yalnızca sonuç.
+ */
+async function adminLogin(req: Request, url: URL, env: Env): Promise<Response> {
+	if (req.method === 'GET') {
+		const next = safeNext(url.searchParams.get('next'), url.origin);
+		if (await isAuthorizedAdmin(req, env.ADMIN_PASSWORD)) return redirect(next);
+		return html(renderLoginPage({ next, loggedOut: url.searchParams.has('cikis'), error: env.ADMIN_PASSWORD ? undefined : 'not_configured' }));
+	}
+	// Login CSRF: başka siteden gelen form ile oturum açtırılmasın.
+	if (!sameOrigin(req, url)) return text('Geçersiz köken.', 403);
+	const form = await req.formData();
+	const next = safeNext(String(form.get('next') ?? ''), url.origin);
+	if (!env.ADMIN_PASSWORD) return html(renderLoginPage({ next, error: 'not_configured' }), 503);
+	if (!(await isAdminPassword(String(form.get('password') ?? ''), env.ADMIN_PASSWORD))) {
+		console.warn('admin.login', { result: 'wrong_password' });
+		return html(renderLoginPage({ next, error: 'wrong_password' }), 401);
+	}
+	console.log('admin.login', { result: 'ok' });
+	const token = await createSessionToken(env.ADMIN_PASSWORD, Date.now());
+	return redirect(next, { 'Set-Cookie': sessionCookieHeader(token) });
+}
+
+/** POST /admin/logout: çerezi siler. Oturumsuz da çalışır. */
+function adminLogout(req: Request, url: URL): Response {
+	if (!sameOrigin(req, url)) return text('Geçersiz köken.', 403);
+	return redirect('/admin/login?cikis=1', { 'Set-Cookie': clearSessionCookieHeader() });
+}
+
+/** 303: POST'tan sonra tarayıcı hedefi GET ile açar. */
+function redirect(location: string, headers: Record<string, string> = {}): Response {
+	return new Response(null, { status: 303, headers: { Location: location, ...noStore, ...headers } });
+}
+
+/** GET /parasut/oauth/start: panel oturumu gerekir; Paraşüt giriş ekranına yönlendirir. */
 async function parasutOAuthStart(req: Request, url: URL, env: Env): Promise<Response> {
-	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse();
+	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse(req);
 	// Redirect URI isteğin geldiği kökenden: Paraşüt başvurusunda kayıtlı adresle aynı olmalı.
 	const redirectUri = new URL(PARASUT_CALLBACK_PATH, url.origin).toString();
 	const authorizeUrl = await getTokenStore(env).startAuthorization(redirectUri);
@@ -84,7 +121,7 @@ async function parasutOAuthStart(req: Request, url: URL, env: Env): Promise<Resp
 
 /**
  * GET /parasut/oauth/callback: Paraşüt buraya code ve state ile döner.
- * state yalnızca Basic Auth arkasındaki /start ile üretildiği için callback
+ * state yalnızca oturum gerektiren /start ile üretildiği için callback
  * ayrıca korunmuyor. code ve token değerleri yanıta ya da loga yazılmaz.
  */
 async function parasutOAuthCallback(url: URL, env: Env): Promise<Response> {
@@ -115,23 +152,23 @@ async function parasutOAuthCallback(url: URL, env: Env): Promise<Response> {
 	);
 }
 
-/** GET /parasut/status: Basic Auth arkasında; token değeri içermeyen durum özeti. */
+/** GET /parasut/status: panel oturumu gerekir; token değeri içermeyen durum özeti. */
 async function parasutStatus(req: Request, env: Env): Promise<Response> {
-	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse();
+	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse(req);
 	const status = await getTokenStore(env).status();
 	return Response.json(status, { headers: noStore });
 }
 
 /** GET /admin: genel durum. */
 async function adminHome(req: Request, env: Env): Promise<Response> {
-	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse();
+	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse(req);
 	const [status, processed] = await Promise.all([getTokenStore(env).status(), countOrderRecords(env.TOKENS)]);
 	return html(renderHomePage(status, processed));
 }
 
 /** GET /admin/invoices: ödenmiş siparişlerin Paraşüt fatura durumu (yalnızca okuma). */
 async function adminInvoices(req: Request, url: URL, env: Env): Promise<Response> {
-	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse();
+	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse(req);
 	const filter = parseInvoiceFilter(url.searchParams.get('durum'));
 	const rawSince = url.searchParams.get('since') || undefined;
 	if (rawSince && !/^\d{4}-\d{2}-\d{2}$/.test(rawSince)) {
@@ -155,7 +192,7 @@ async function adminInvoices(req: Request, url: URL, env: Env): Promise<Response
  * faturası. GET önizleme, POST oluşturma (only=<siparişId> ile tek sipariş).
  */
 async function adminCreateInvoices(req: Request, url: URL, env: Env): Promise<Response> {
-	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse();
+	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse(req);
 	const apply = req.method === 'POST';
 	let only: string | undefined;
 	if (apply) {
@@ -193,7 +230,7 @@ async function adminCreateInvoices(req: Request, url: URL, env: Env): Promise<Re
  * /admin/backfill: GET (since yoksa form, varsa deneme), POST gerçek çalıştırma.
  */
 async function adminBackfill(req: Request, url: URL, env: Env): Promise<Response> {
-	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse();
+	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse(req);
 
 	const dryRun = req.method === 'GET';
 	if (dryRun && !url.searchParams.has('since')) return html(renderBackfillFormPage(defaultSince()));
@@ -232,7 +269,7 @@ const backToInvoices = `<a class="${LINK}" href="/admin/invoices">Fatura durumun
  * işaretler (fatura Paraşüt'ten okunup doğrulanır) ya da işareti kaldırır.
  */
 async function adminMarkInvoice(req: Request, url: URL, env: Env): Promise<Response> {
-	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse();
+	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse(req);
 	if (!sameOrigin(req, url)) return text('Geçersiz köken.', 403);
 	const form = await req.formData();
 	const orderId = form.get('order');
@@ -277,7 +314,7 @@ async function adminMarkInvoice(req: Request, url: URL, env: Env): Promise<Respo
  * GET liste, POST karar (decision=link&contact=<id> ya da decision=create).
  */
 async function adminContactReview(req: Request, url: URL, env: Env): Promise<Response> {
-	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse();
+	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse(req);
 	if (req.method === 'GET') return html(renderContactReviewPage(await listPendingReviews(env.TOKENS)));
 
 	if (!sameOrigin(req, url)) return text('Geçersiz köken.', 403);
@@ -326,7 +363,7 @@ function contactDefaultsFromEnv(env: Env): ContactDefaults {
  * (only=<id> ile tek kayıt).
  */
 async function adminContactDefaults(req: Request, url: URL, env: Env): Promise<Response> {
-	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse();
+	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse(req);
 	const apply = req.method === 'POST';
 	let only: string | undefined;
 	if (apply) {
@@ -393,15 +430,17 @@ async function dailySweep(env: Env): Promise<void> {
 	console.log('sweep.done', summary);
 }
 
-/** wrangler.jsonc → triggers.crons ile aynı olmalı. */
-export const CRON_KEEPALIVE = '0 3 * * 1';
-export const CRON_DAILY_SWEEP = '0 5 * * *';
+/** wrangler.jsonc → triggers.crons ile aynı olmalı. Dışa aktarmayın: workerd ana modülde handler olmayan export kabul etmiyor. */
+const CRON_KEEPALIVE = '0 3 * * 1';
+const CRON_DAILY_SWEEP = '0 5 * * *';
 
 export default {
 	async fetch(req, env, ctx): Promise<Response> {
 		const url = new URL(req.url);
 		const path = url.pathname.replace(/\/+$/, '') || '/';
 
+		if (path === '/admin/login' && (req.method === 'GET' || req.method === 'POST')) return adminLogin(req, url, env);
+		if (path === '/admin/logout' && req.method === 'POST') return adminLogout(req, url);
 		if (req.method === 'GET') {
 			if (path === '/parasut/oauth/start') return parasutOAuthStart(req, url, env);
 			if (path === PARASUT_CALLBACK_PATH) return parasutOAuthCallback(url, env);

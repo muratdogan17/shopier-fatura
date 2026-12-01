@@ -20,7 +20,7 @@ Shopier webhook (order.created)            [Aşama 1: yalnızca teşhis, bkz. S�
       3. Siparişi Shopier API'den PAT ile yeniden teyit et
       4. Paraşüt: müşteri bul/oluştur (1a) → satış faturası taslağı oluştur (1b)
 
-Admin paneli (Basic Auth): geçmiş siparişler için aynı 1a/1b akışını önizleme + onayla çalıştırır.
+Admin paneli (giriş sayfası + oturum çerezi): geçmiş siparişler için aynı 1a/1b akışını önizleme + onayla çalıştırır.
 ```
 Stack: Cloudflare Workers + TypeScript, KV namespace (binding `TOKENS`), Durable Object `ParasutTokenStore` (binding `PARASUT_TOKEN_STORE`), iki cron (haftalık token canlı tutma, günlük güvenlik ağı). Wrangler ile deploy.
 
@@ -82,7 +82,9 @@ Kaynak: `https://devhub.parasut.com/openapi.json` (API V4 4.1.0) ve `/oauth-rehb
 - Fatura taslak kalır; resmileştirme ve tahsilat yapılmaz.
 
 ## Admin arayüzü
-- `/admin` (genel durum), `/admin/invoices` (fatura durumu), `/admin/invoices/create`, `/admin/invoices/mark` (POST, faturalı işaretle / kaldır), `/admin/backfill`, `/admin/contacts/review` (müşteri onayı), `/admin/contacts/defaults` (eksik müşteri bilgileri). Hepsi Basic Auth (`admin` / `ADMIN_PASSWORD`); POST'lar yalnızca aynı kökenden (Origin; Origin `null` ise `Sec-Fetch-Site: same-origin`). Her yazma işlemi önce deneme modunda açılır.
+- `/admin` (genel durum), `/admin/invoices` (fatura durumu), `/admin/invoices/create`, `/admin/invoices/mark` (POST, faturalı işaretle / kaldır), `/admin/backfill`, `/admin/contacts/review` (müşteri onayı), `/admin/contacts/defaults` (eksik müşteri bilgileri). Her yazma işlemi önce deneme modunda açılır.
+- Giriş (karar 2026-12-01, Basic Auth'un yerine): `/admin/login` şifreyi (`ADMIN_PASSWORD`, sabit zamanlı) doğrular ve `__Host-sf_session` çerezini verir (`Secure; HttpOnly; SameSite=Strict`, 7 gün, `src/admin/session.ts`). Çerez yalnızca bitiş zamanı + HMAC-SHA256 imzası; sunucuda oturum kaydı yok (KV yazma sınırı). İmza anahtarı `ADMIN_PASSWORD`'den türetilir: şifre değişince tüm oturumlar düşer; tek tek oturum iptali yok. Oturumsuz GET `/admin/login?next=`'e 302, POST 401. `next` yalnızca `/admin...`, `/parasut/oauth/start`, `/parasut/status` (açık yönlendirme yok). `POST /admin/logout` çerezi siler. Giriş denemelerinde hız sınırı YOK.
+- POST'lar (giriş/çıkış dahil) yalnızca aynı kökenden (Origin; Origin `null` ise `Sec-Fetch-Site: same-origin`).
 - Fatura durumu eşleştirmesi: önce faturanın `order_no` alanı; yoksa aynı müşteride sipariş tarihinde/sonrasında düzenlenmiş ve `net_total`'ı sipariş toplamına eşit fatura; tek anlamlı değilse "Kontrol et". Resmileşme: `active_e_document` dolu.
 - "Faturalı işaretle": otomatik eşleşmeyen sipariş (ör. faturası mükerrer/başka müşteri kartında) Paraşüt fatura ID'siyle işaretlenir. `GET /sales_invoices/{id}` ile doğrulanır: var olmalı, `item_type` invoice, `order_no` boş ya da bu sipariş, `net_total` = sipariş toplamı. `order:<id>` kaydına `markedInvoice` + `invoiceId` yazılır; durum "Elle işaretlendi", 1b ve cron atlar, işaretli fatura başka siparişe tutarla eşleştirilmez. İşaret kaldırılabilir.
 - `Referrer-Policy: no-referrer` KULLANMAYIN: form POST'larında tarayıcı Origin'i `null` gönderir.

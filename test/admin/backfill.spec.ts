@@ -74,7 +74,7 @@ describe('renderBackfillPage', () => {
 		const res = await runBackfill({ since: '2026-11-18', limit: 15, dryRun: true }, { listOrders: async () => orders, kv: new MemoryKv(), parasut: fakeParasut() });
 		const page = renderBackfillPage(res);
 		for (const pii of ['Ayşe', 'Örnek', 'x.com', '555', 'Kadıköy']) expect(page).not.toContain(pii);
-		expect(page).toContain('method="POST"');
+		expect(page).toContain('<form method="POST" action="/admin/backfill"');
 		expect(page).toContain('DENEME');
 	});
 
@@ -103,6 +103,6 @@ describe('renderBackfillPage', () => {
 			{ since: '2026-11-18', limit: 15, dryRun: true },
 			{ listOrders: async () => [{ id: '9', dateCreated: '2026-11-19' }], kv: new MemoryKv(), parasut: fakeParasut() },
 		);
-		expect(renderBackfillPage(res)).not.toContain('method="POST"');
+		expect(renderBackfillPage(res)).not.toContain('<form method="POST" action="/admin/backfill"');
 	});
 });

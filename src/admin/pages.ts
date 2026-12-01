@@ -7,7 +7,8 @@ import type { TokenStatus } from '../parasut/token-manager';
 import type { BackfillResult } from './backfill';
 import { MAX_ORDERS_PER_RUN } from './backfill';
 import { alert, badge, BUTTON_OUTLINE, BUTTON_PRIMARY, card, esc, ICON, INPUT, LABEL, LINK, metric, table, tabs, type Tone } from './ui/components';
-import { renderLayout } from './ui/layout';
+import { renderBarePage, renderLayout } from './ui/layout';
+import { ADMIN_USERNAME } from '../security';
 
 const dateTime = (ms: number | null): string =>
 	ms === null
@@ -448,4 +449,37 @@ export function renderContactReviewPage(reviews: ContactReview[], flash?: { tone
 		active: 'contact-review',
 		body: [flash ? alert(flash.tone, flash.title, flash.body) : '', card('Karar bekleyen siparişler', table(['Sipariş', 'Tarih', 'Tutar', 'Ad soyadı tutan müşteriler', ''], rows, 'Karar bekleyen sipariş yok. Müşteri aktarımının deneme sonucunda "Müşteri onayı istenecek" görünen siparişler, aktarım uygulandıktan (ya da günlük cron çalıştıktan) sonra burada listelenir.'), explain)].join(''),
 	});
+}
+
+export interface LoginPageOptions {
+	/** safeNext ile süzülmüş dönüş adresi. */
+	next: string;
+	error?: 'wrong_password' | 'not_configured';
+	loggedOut?: boolean;
+}
+
+/** /admin/login: TailAdmin sign-in kartı. Kullanıcı adı sabit; şifre yöneticileri için gizli alanda. */
+export function renderLoginPage({ next, error, loggedOut }: LoginPageOptions): string {
+	const notice =
+		error === 'wrong_password'
+			? alert('error', 'Şifre hatalı', 'Tekrar deneyin.')
+			: error === 'not_configured'
+				? alert('error', 'Giriş kapalı', 'ADMIN_PASSWORD secret’ı tanımlı değil: <code>wrangler secret put ADMIN_PASSWORD</code>')
+				: loggedOut
+					? alert('success', 'Çıkış yapıldı')
+					: '';
+	return renderBarePage(
+		'Giriş',
+		`<div class="rounded-2xl border border-gray-200 bg-white p-6 sm:p-8 dark:border-gray-800 dark:bg-white/[0.03]">
+<h1 class="mb-2 text-xl font-semibold text-gray-800 dark:text-white/90">Panele giriş</h1>
+<p class="mb-6 text-sm text-gray-500 dark:text-gray-400">Yönetici şifresini girin.</p>
+${notice ? `<div class="mb-5">${notice}</div>` : ''}
+<form method="POST" action="/admin/login" class="space-y-5">
+<input type="hidden" name="next" value="${esc(next)}">
+<input type="text" name="username" value="${esc(ADMIN_USERNAME)}" autocomplete="username" class="hidden" tabindex="-1" aria-hidden="true" readonly>
+<div><label class="${LABEL}" for="password">Şifre</label><input class="${INPUT}" type="password" id="password" name="password" autocomplete="current-password" required autofocus></div>
+<button type="submit" class="${BUTTON_PRIMARY} w-full">Giriş yap</button>
+</form>
+</div>`,
+	);
 }

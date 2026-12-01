@@ -1,3 +1,5 @@
+import { readSessionCookie, safeNext, verifySessionToken } from './admin/session';
+
 const encoder = new TextEncoder();
 
 /**
@@ -12,36 +14,24 @@ export async function timingSafeEqualString(a: string, b: string): Promise<boole
 	return crypto.subtle.timingSafeEqual(ha, hb);
 }
 
+/** Giriş formunda şifre yöneticileri için gizli kullanıcı adı. */
 export const ADMIN_USERNAME = 'admin';
 
-/**
- * `Authorization: Basic ...` header'ını ADMIN_PASSWORD ile doğrular.
- * Secret tanımlı değilse her isteği reddeder.
- */
-export async function isAuthorizedAdmin(request: Request, adminPassword: string | undefined): Promise<boolean> {
-	if (!adminPassword) return false;
-	const header = request.headers.get('Authorization');
-	if (!header?.startsWith('Basic ')) return false;
+/** /admin/login'de girilen şifreyi ADMIN_PASSWORD ile sabit zamanlı karşılaştırır. Secret tanımlı değilse false. */
+export async function isAdminPassword(given: string, adminPassword: string | undefined): Promise<boolean> {
+	if (!adminPassword || !given) return false;
+	return timingSafeEqualString(given, adminPassword);
+}
 
-	let decoded: string;
-	try {
-		decoded = atob(header.slice('Basic '.length).trim());
-	} catch {
-		return false;
-	}
-	const sep = decoded.indexOf(':');
-	if (sep < 0) return false;
-
-	const [userOk, passOk] = await Promise.all([
-		timingSafeEqualString(decoded.slice(0, sep), ADMIN_USERNAME),
-		timingSafeEqualString(decoded.slice(sep + 1), adminPassword),
-	]);
-	return userOk && passOk;
+/** Geçerli panel oturum çerezi var mı. Secret tanımlı değilse her isteği reddeder. */
+export async function isAuthorizedAdmin(request: Request, adminPassword: string | undefined, now = Date.now()): Promise<boolean> {
+	const token = readSessionCookie(request);
+	return token ? verifySessionToken(token, adminPassword, now) : false;
 }
 
 /**
- * Basic Auth ile korunan formlarda POST yalnızca aynı kökenden kabul edilir (CSRF):
- * tarayıcı Basic Auth bilgisini başka sitelerden gelen form gönderimlerine de ekler.
+ * Panel formlarında POST yalnızca aynı kökenden kabul edilir (CSRF). Oturum çerezi
+ * SameSite=Strict olsa da bu kontrol ikinci savunma hattı olarak kalır.
  * Bazı referrer politikalarında tarayıcı Origin'i "null" gönderir; o durumda
  * sayfanın değiştiremediği Sec-Fetch-Site başlığına bakılır.
  */
@@ -52,12 +42,18 @@ export function isSameOriginPost(req: Request, url: URL): boolean {
 	return false;
 }
 
-export function unauthorizedResponse(): Response {
-	return new Response('Yetkisiz', {
+/**
+ * Oturumsuz istek: sayfa açılışında (GET) giriş sayfasına, dönüş adresiyle
+ * yönlendirir; POST'lar 401 alır (form tekrar gönderilmesin).
+ */
+export function unauthorizedResponse(req: Request): Response {
+	if (req.method === 'GET' || req.method === 'HEAD') {
+		const url = new URL(req.url);
+		const next = safeNext(url.pathname + url.search, url.origin);
+		return new Response(null, { status: 302, headers: { Location: `/admin/login?next=${encodeURIComponent(next)}`, 'Cache-Control': 'no-store' } });
+	}
+	return new Response('Oturum yok ya da süresi doldu. /admin/login adresinden tekrar giriş yapın.', {
 		status: 401,
-		headers: {
-			'WWW-Authenticate': 'Basic realm="shopier-fatura", charset="UTF-8"',
-			'Cache-Control': 'no-store',
-		},
+		headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
 	});
 }

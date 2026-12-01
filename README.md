@@ -11,7 +11,7 @@ Shopier siparişlerinden **Paraşüt**'te müşteri ve **taslak satış faturas�
 - **Fatura durumu:** Her siparişin Paraşüt'te faturası var mı, resmileşti mi gösterir (elle kesilmiş faturaları da Sipariş No ya da müşteri + tutarla eşleştirir) Eşleşmeyenleri Paraşüt fatura ID'siyle elle "faturalı" işaretleyebilirsiniz.
 - **Eksik müşteri bilgileri:** Boş TCKN/VKN ve il/ilçe alanlarını ayarlanabilir varsayılanlarla doldurur; dolu alanlara dokunmaz.
 - **Günlük güvenlik ağı:** Her sabah 08:00'de (TR) son 7 günün faturası olmayan ödenmiş siparişleri için müşteri + taslak fatura oluşturur.
-- **Admin paneli:** TailAdmin görünümlü, JavaScript'siz, Basic Auth korumalı. Her yazma işlemi önce **deneme modunda** açılır, önce tek kayıtla denenebilir.
+- **Admin paneli:** TailAdmin görünümlü, JavaScript'siz, giriş sayfası ve 7 günlük oturum çereziyle korumalı (`/admin/login`, sağ üstte **Çıkış**). Her yazma işlemi önce **deneme modunda** açılır, önce tek kayıtla denenebilir.
 
 ## Güvenlik ve gizlilik
 
@@ -55,7 +55,7 @@ npx wrangler secret put PARASUT_CLIENT_SECRET
 npx wrangler secret put PARASUT_COMPANY_ID     # Paraşüt firma (kayıt) numarası
 npx wrangler secret put SHOPIER_PAT
 npx wrangler secret put SHOPIER_WEBHOOK_TOKEN
-npx wrangler secret put ADMIN_PASSWORD         # panel şifresi; ör. openssl rand -base64 32 | pbcopy
+npx wrangler secret put ADMIN_PASSWORD         # panel şifresi; ör. openssl rand -base64 32 | pbcopy (değiştirmek tüm oturumları kapatır)
 ```
 
 ### 5. Ayarlar (`wrangler.jsonc` → `vars`)
@@ -71,7 +71,7 @@ KDV oranı ve varsayılan TCKN gibi değerler muhasebe kararıdır; mali müşav
 ```bash
 npm run deploy
 ```
-Tarayıcıda `https://<worker>/parasut/oauth/start` adresini açın (kullanıcı adı `admin`, şifre `ADMIN_PASSWORD`), Paraşüt'e giriş yapıp onay verin. Durum: `https://<worker>/admin`.
+Tarayıcıda `https://<worker>/parasut/oauth/start` adresini açın (giriş sayfası açılırsa `ADMIN_PASSWORD` ile giriş yapın), Paraşüt'e giriş yapıp onay verin. Durum: `https://<worker>/admin`.
 
 ## Kullanım
 

@@ -8,7 +8,7 @@ interface WorkerSecrets {
 	PARASUT_CLIENT_ID: string;
 	PARASUT_CLIENT_SECRET: string;
 	PARASUT_COMPANY_ID: string;
-	/** /parasut/* yönetim uçlarının Basic Auth şifresi (kullanıcı adı: admin). */
+	/** Panel giriş şifresi (/admin/login). Oturum çerezinin imza anahtarı da bundan türetilir. */
 	ADMIN_PASSWORD: string;
 }
 

@@ -154,6 +154,6 @@ describe('renderContactDefaultsPage', () => {
 
 	it('hata varken buton yok', () => {
 		const page = renderContactDefaultsPage([{ contactId: '10', action: 'error', error: 'x' }], false, DEFAULTS);
-		expect(page).not.toContain('method="POST"');
+		expect(page).not.toContain('action="/admin/contacts/defaults"');
 	});
 });
