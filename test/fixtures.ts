@@ -47,4 +47,7 @@ export class MemoryKv {
 		this.puts.push(key);
 		this.map.set(key, value);
 	}
+	async delete(key: string): Promise<void> {
+		this.map.delete(key);
+	}
 }

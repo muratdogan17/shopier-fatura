@@ -1,4 +1,4 @@
-import type { ContactOutcome } from '../customers/sync';
+import type { ContactOutcome, ContactReview, NameCandidate } from '../customers/sync';
 import type { FillField, FillOutcome } from '../customers/fill-defaults';
 import type { ContactDefaults } from '../customers/normalize';
 import type { DraftOutcome, DraftResult } from '../invoices/create';
@@ -68,6 +68,8 @@ const ACTION: Record<ContactOutcome['action'], { label: string; tone: Tone }> = 
 	created: { label: 'Yeni müşteri oluşturuldu', tone: 'success' },
 	would_link: { label: 'Mevcut müşteri kullanılacak', tone: 'brand' },
 	would_create: { label: 'Yeni müşteri oluşturulacak', tone: 'success' },
+	needs_review: { label: 'Müşteri onayı bekliyor', tone: 'warning' },
+	would_review: { label: 'Müşteri onayı istenecek', tone: 'warning' },
 	error: { label: 'HATA', tone: 'error' },
 };
 
@@ -75,9 +77,10 @@ const SKIP_REASON: Record<string, string> = {
 	not_paid: 'Ödenmemiş sipariş',
 	no_customer_key: 'E-posta ve geçerli telefon yok',
 	no_name: 'Ad soyad yok',
+	marked_invoiced: 'Faturası elle işaretlenmiş',
 };
 
-const VIA: Record<string, string> = { kv: 'eşleme kaydı', search: "Paraşüt'te e-posta ile bulundu", run: 'aynı çalıştırmada' };
+const VIA: Record<string, string> = { kv: 'eşleme kaydı', search: "Paraşüt'te e-posta ile bulundu", run: 'aynı çalıştırmada', review: 'panelde seçildi' };
 
 function outcomeDetail(o: ContactOutcome): string {
 	switch (o.action) {
@@ -89,6 +92,9 @@ function outcomeDetail(o: ContactOutcome): string {
 			return `contact ${esc(o.contactId)} · ${esc(VIA[o.via] ?? o.via)}`;
 		case 'skipped':
 			return esc(SKIP_REASON[o.reason] ?? o.reason);
+		case 'needs_review':
+		case 'would_review':
+			return `Ad soyadı tutan ${o.candidates.length} müşteri var (contact ${o.candidates.map(esc).join(', ')}) · <a class="${LINK}" href="/admin/contacts/review">Karar ver</a>`;
 		case 'error':
 			return `<span class="text-red-600 dark:text-red-500">${esc(o.error)}</span>`;
 		default:
@@ -170,9 +176,11 @@ const INVOICE_STATE: Record<InvoiceState, { label: string; tone: Tone; filter: E
 	no_invoice: { label: 'Faturası yok', tone: 'error', filter: 'faturasiz' },
 	ambiguous: { label: 'Kontrol et', tone: 'warning', filter: 'faturasiz' },
 	no_contact: { label: 'Müşteri aktarılmamış', tone: 'gray', filter: 'faturasiz' },
+	contact_review: { label: 'Müşteri onayı bekliyor', tone: 'warning', filter: 'faturasiz' },
 	error: { label: 'HATA', tone: 'error', filter: 'faturasiz' },
 	invoiced_draft: { label: 'Fatura var, resmileşmedi', tone: 'info', filter: 'resmilesmemis' },
 	invoiced_formalized: { label: 'Resmileşti', tone: 'success', filter: null },
+	marked: { label: 'Elle işaretlendi', tone: 'brand', filter: null },
 };
 
 const E_DOC: Record<string, string> = { e_archives: 'e-Arşiv', e_invoices: 'e-Fatura', e_smms: 'e-SMM' };
@@ -186,11 +194,25 @@ function invoiceDetail(r: OrderInvoiceRow): string {
 	if (r.state === 'error') return `<span class="text-red-600 dark:text-red-500">${esc(r.error ?? '')}</span>`;
 	if (r.state === 'ambiguous') return `${r.candidates} olası fatura (aynı müşteri, aynı tutar)`;
 	if (r.state === 'no_contact') return `<a class="${LINK}" href="/admin/backfill?since=${esc(r.date)}">Müşteriyi aktar</a>`;
+	if (r.state === 'contact_review') return `<a class="${LINK}" href="/admin/contacts/review">Müşteri kararı ver</a>`;
 	if (!r.invoice) return '';
+	if (r.invoice.matchedBy === 'manual') return `${r.invoice.invoiceNo ? `${esc(r.invoice.invoiceNo)} · ` : ''}#${esc(r.invoice.id)} <span class="text-gray-400">(elle işaretlendi)</span>`;
 	const no = r.invoice.invoiceNo ? `${esc(r.invoice.invoiceNo)} · ` : '';
 	const by = r.invoice.matchedBy === 'order_no' ? 'Sipariş No ile' : 'tutar ile';
 	const edoc = r.invoice.eDocumentType ? ` · ${esc(E_DOC[r.invoice.eDocumentType] ?? r.invoice.eDocumentType)}` : '';
 	return `${no}#${esc(r.invoice.id)} <span class="text-gray-400">(${by}${edoc})</span>`;
+}
+
+const MARKABLE: ReadonlySet<InvoiceState> = new Set(['no_invoice', 'ambiguous', 'no_contact', 'contact_review']);
+
+/** Fatura durumu tablosundaki "İşlem" sütunu: faturalı işaretle / işareti kaldır. */
+function markCell(r: OrderInvoiceRow): string {
+	const order = `<input type="hidden" name="order" value="${esc(r.orderId)}">`;
+	if (r.state === 'marked') {
+		return `<form method="POST" action="/admin/invoices/mark">${order}<input type="hidden" name="unmark" value="1"><button type="submit" class="${BUTTON_OUTLINE}">İşareti kaldır</button></form>`;
+	}
+	if (!MARKABLE.has(r.state)) return '';
+	return `<form method="POST" action="/admin/invoices/mark" class="flex items-center gap-2">${order}<input class="${INPUT} max-w-36" name="invoice" inputmode="numeric" pattern="[0-9]+" required placeholder="Fatura ID" aria-label="${esc(r.orderId)} için Paraşüt fatura ID"><button type="submit" class="${BUTTON_OUTLINE} shrink-0">Faturalı işaretle</button></form>`;
 }
 
 export function renderInvoicesPage(rows: OrderInvoiceRow[], filter: InvoiceFilter, since: string | undefined): string {
@@ -216,11 +238,11 @@ ${tabs([
 </div>`;
 
 	const tableRows = visible.map((r) => ({
-		cells: [esc(r.orderId), esc(r.date), money(r.total), badge(INVOICE_STATE[r.state].tone, INVOICE_STATE[r.state].label), invoiceDetail(r), r.contactId ? esc(r.contactId) : '—'],
+		cells: [esc(r.orderId), esc(r.date), money(r.total), badge(INVOICE_STATE[r.state].tone, INVOICE_STATE[r.state].label), invoiceDetail(r), r.contactId ? esc(r.contactId) : '—', markCell(r)],
 	}));
 	const emptyText = filter === 'faturasiz' ? 'Faturası olmayan sipariş yok.' : filter === 'resmilesmemis' ? 'Resmileşmemiş fatura yok.' : 'Sipariş yok.';
 
-	const explain = `Eşleştirme: önce faturanın <b>Sipariş No</b> alanı Shopier sipariş ID'sine bakılır; yoksa aynı müşteride, sipariş tarihinde ya da sonrasında düzenlenmiş ve <b>genel toplamı sipariş toplamına eşit</b> fatura aranır. Birden fazla aday varsa "Kontrol et" gösterilir. Paraşüt'e yalnızca okuma isteği atılır.`;
+	const explain = `Eşleştirme: önce faturanın <b>Sipariş No</b> alanı Shopier sipariş ID'sine bakılır; yoksa aynı müşteride, sipariş tarihinde ya da sonrasında düzenlenmiş ve <b>genel toplamı sipariş toplamına eşit</b> fatura aranır. Birden fazla aday varsa "Kontrol et" gösterilir. Paraşüt'e yalnızca okuma isteği atılır.<br>Faturası kesilmiş ama burada görünmeyen sipariş için <b>Faturalı işaretle</b>: Paraşüt'teki fatura ID'sini girin (faturanın Paraşüt adresindeki numara). Fatura var olmalı, satış faturası olmalı ve genel toplamı sipariş toplamına eşit olmalı; işaretli sipariş "Elle işaretlendi" sayılır, taslak fatura oluşturma ve günlük cron onu atlar.`;
 
 	const createCta =
 		n('no_invoice') > 0
@@ -230,7 +252,7 @@ ${tabs([
 	return renderLayout({
 		title: 'Fatura durumu',
 		active: 'invoices',
-		body: [metrics, createCta, card('Ödenmiş Shopier siparişleri', `${filterBar}${table(['Sipariş', 'Tarih', 'Tutar', 'Durum', 'Paraşüt faturası', 'Müşteri'], tableRows, emptyText)}`, explain)].join(''),
+		body: [metrics, createCta, card('Ödenmiş Shopier siparişleri', `${filterBar}${table(['Sipariş', 'Tarih', 'Tutar', 'Durum', 'Paraşüt faturası', 'Müşteri', 'İşlem'], tableRows, emptyText)}`, explain)].join(''),
 	});
 }
 
@@ -252,6 +274,7 @@ const SKIP_LABEL: Record<string, string> = {
 	no_lines: 'Ürün satırı yok',
 	needs_review: 'Kontrol et',
 	no_contact: 'Müşteri aktarılmamış',
+	contact_review: 'Müşteri onayı bekliyor',
 };
 
 const num = (n: number, digits = 2) => new Intl.NumberFormat('tr-TR', { minimumFractionDigits: digits, maximumFractionDigits: 6 }).format(n);
@@ -384,5 +407,43 @@ export function renderContactDefaultsPage(outcomes: FillOutcome[], apply: boolea
 		active: 'contact-defaults',
 		headerExtra: modeBadge(!apply),
 		body: [notice, card('Siparişlere bağlı müşteriler', `${table(['Paraşüt contact', 'Sonuç', 'Alanlar'], rows, 'Henüz işlenmiş sipariş yok.')}${forms}`, rules)].join(''),
+	});
+}
+
+/* ---------------------------- Müşteri onayı ---------------------------- */
+
+const EMAIL_SIGNAL: Record<NameCandidate['email'], string> = { empty: 'e-postası boş', different: 'e-postası farklı' };
+const PHONE_SIGNAL: Record<NameCandidate['phone'], string> = {
+	same: 'telefonu aynı',
+	different: 'telefonu farklı',
+	empty: 'telefonu boş',
+	unknown: 'siparişte telefon yok',
+};
+
+function candidateCell(r: ContactReview): string {
+	const order = `<input type="hidden" name="order" value="${esc(r.orderId)}">`;
+	const items = r.candidates
+		.map(
+			(c) => `<li class="flex flex-wrap items-center gap-3 py-1.5"><span>contact <b>${esc(c.contactId)}</b> <span class="text-gray-400">· ${esc(EMAIL_SIGNAL[c.email])} · ${esc(PHONE_SIGNAL[c.phone])}</span></span><form method="POST" action="/admin/contacts/review">${order}<input type="hidden" name="decision" value="link"><input type="hidden" name="contact" value="${esc(c.contactId)}"><button type="submit" class="${BUTTON_OUTLINE}">Bu müşteriye bağla</button></form></li>`,
+		)
+		.join('');
+	return `<ul>${items}</ul>`;
+}
+
+export function renderContactReviewPage(reviews: ContactReview[], flash?: { tone: 'success' | 'error'; title: string; body: string }): string {
+	const rows = reviews.map((r) => ({
+		cells: [
+			esc(r.orderId),
+			esc(r.orderDate),
+			money(r.total),
+			candidateCell(r),
+			`<form method="POST" action="/admin/contacts/review"><input type="hidden" name="order" value="${esc(r.orderId)}"><input type="hidden" name="decision" value="create"><button type="submit" class="${BUTTON_PRIMARY}">Yeni müşteri oluştur</button></form>`,
+		],
+	}));
+	const explain = `Bu siparişlerin e-postası Paraşüt'te yok ama <b>ad soyadı tam tutan</b> müşteri var. Mükerrer kayıt ya da adaşı yanlış kişiye bağlamamak için müşteri oluşturulmadı; bu siparişlere karar verilene kadar fatura da açılmaz (günlük cron dahil). Contact ID'leri Paraşüt'te açıp kontrol edin. <b>Bu müşteriye bağla</b> derseniz bu e-postanın sonraki siparişleri de o müşteriye gider; mevcut müşteri kartındaki alanlara dokunulmaz.`;
+	return renderLayout({
+		title: 'Müşteri onayı',
+		active: 'contact-review',
+		body: [flash ? alert(flash.tone, flash.title, flash.body) : '', card('Karar bekleyen siparişler', table(['Sipariş', 'Tarih', 'Tutar', 'Ad soyadı tutan müşteriler', ''], rows, 'Karar bekleyen sipariş yok.'), explain)].join(''),
 	});
 }

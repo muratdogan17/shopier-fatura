@@ -22,6 +22,16 @@ export function normalizePhone(raw: string | undefined | null): string | null {
 	return digits.length >= 8 && digits.length <= 15 ? digits : null;
 }
 
+/**
+ * Ad soyad karşılaştırması için: Unicode NFC, Türkçe küçük harf, boşluklar
+ * tekilleştirilmiş. "AYŞE  ÖRNEK" ile "Ayşe Örnek" aynı sayılır; "Ayse" ile
+ * "Ayşe" farklıdır (harf değişikliği tahmin edilmez). Boşsa null.
+ */
+export function normalizeName(raw: string | undefined | null): string | null {
+	const s = (raw ?? '').normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('tr-TR');
+	return s ? s : null;
+}
+
 export type CustomerKey = { kind: 'email'; value: string } | { kind: 'phone'; value: string };
 
 /** Billing doluysa billing, değilse shipping (CLAUDE.md). Shopier'de billingInfo hep boş geliyor. */

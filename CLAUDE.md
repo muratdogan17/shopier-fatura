@@ -65,7 +65,8 @@ Kaynak: `https://devhub.parasut.com/openapi.json` (API V4 4.1.0) ve `/oauth-rehb
 
 ## Müşteri eşleme kuralları (1a)
 - Tekilleştirme anahtarı: e-posta (trim + lowercase). E-posta yoksa telefon (yalnızca rakamlar, ülke kodu açıkça yazılmış olmalı; varsayılan ülke kodu eklenmez). İkisi de yoksa kayıt oluşturulmaz, raporlanır.
-- Sıra: çalıştırma içi önbellek → KV `contact:<anahtar>` → Paraşüt'te e-postayla arama → oluştur ve eşlemeyi KV'ye yaz.
+- Sıra: çalıştırma içi önbellek → KV `contact:<anahtar>` → Paraşüt'te e-postayla arama → (panelde verilmiş karar) → Paraşüt'te **ad soyadla** arama → oluştur ve eşlemeyi KV'ye yaz.
+- Ad soyad kontrolü (mükerrer önleme, karar 2026-11-30): e-postayla bulunamayan müşteri için `filter[name]` ile aranır; NFC + Türkçe küçük harf + tek boşlukla **tam** eşleşen kayıt varsa müşteri OLUŞTURULMAZ, sipariş KV `review:<id>` ile beklemeye alınır (aday contact ID'leri ve kişisel veri içermeyen sinyaller: e-posta boş/farklı, telefon son 10 hane aynı/farklı/boş). Karar `/admin/contacts/review`'den: "bu müşteriye bağla" (e-posta/telefon eşlemesi o kayda yazılır, kartına dokunulmaz) ya da "yeni oluştur". Karar verilene kadar 1b ve cron o siparişi atlar. Harf farkı (ş/s) tahmin edilmez.
 - Yalnızca telefonu olan müşteri: Paraşüt'te telefonla arama yok; KV'de yoksa oluşturulur (KV kaydı kaybolursa mükerrer müşteri riski kabul edildi).
 - Ad, adres, il/ilçe billing bilgisinden; billing boşsa shipping'den.
 - Varsayılanlar (wrangler var): TCKN/VKN gelmezse `DEFAULT_TAX_NUMBER`; il ve ilçe **ikisi de** boşsa `DEFAULT_CITY` / `DEFAULT_DISTRICT` (biri doluysa uygulanmaz). Paraşüt'te dolu olan alanın üzerine asla yazılmaz.
@@ -81,8 +82,9 @@ Kaynak: `https://devhub.parasut.com/openapi.json` (API V4 4.1.0) ve `/oauth-rehb
 - Fatura taslak kalır; resmileştirme ve tahsilat yapılmaz.
 
 ## Admin arayüzü
-- `/admin` (genel durum), `/admin/invoices` (fatura durumu), `/admin/invoices/create`, `/admin/backfill`, `/admin/contacts/defaults` (eksik müşteri bilgileri). Hepsi Basic Auth (`admin` / `ADMIN_PASSWORD`); POST'lar yalnızca aynı kökenden (Origin; Origin `null` ise `Sec-Fetch-Site: same-origin`). Her yazma işlemi önce deneme modunda açılır.
+- `/admin` (genel durum), `/admin/invoices` (fatura durumu), `/admin/invoices/create`, `/admin/invoices/mark` (POST, faturalı işaretle / kaldır), `/admin/backfill`, `/admin/contacts/review` (müşteri onayı), `/admin/contacts/defaults` (eksik müşteri bilgileri). Hepsi Basic Auth (`admin` / `ADMIN_PASSWORD`); POST'lar yalnızca aynı kökenden (Origin; Origin `null` ise `Sec-Fetch-Site: same-origin`). Her yazma işlemi önce deneme modunda açılır.
 - Fatura durumu eşleştirmesi: önce faturanın `order_no` alanı; yoksa aynı müşteride sipariş tarihinde/sonrasında düzenlenmiş ve `net_total`'ı sipariş toplamına eşit fatura; tek anlamlı değilse "Kontrol et". Resmileşme: `active_e_document` dolu.
+- "Faturalı işaretle": otomatik eşleşmeyen sipariş (ör. faturası mükerrer/başka müşteri kartında) Paraşüt fatura ID'siyle işaretlenir. `GET /sales_invoices/{id}` ile doğrulanır: var olmalı, `item_type` invoice, `order_no` boş ya da bu sipariş, `net_total` = sipariş toplamı. `order:<id>` kaydına `markedInvoice` + `invoiceId` yazılır; durum "Elle işaretlendi", 1b ve cron atlar, işaretli fatura başka siparişe tutarla eşleştirilmez. İşaret kaldırılabilir.
 - `Referrer-Policy: no-referrer` KULLANMAYIN: form POST'larında tarayıcı Origin'i `null` gönderir.
 - Görünüm TailAdmin Free'den (MIT) uyarlandı: `src/admin/ui/`. Alpine.js yok, sayfalar JS'siz. CSS Tailwind v4 CLI ile `src/admin/ui/styles.generated.ts`'e derlenir (`npm run build:css`; `npm run deploy` otomatik çalıştırır). Sınıf adları kodda tam string olarak geçmeli.
 - Sayfalarda kişisel veri gösterilmez: yalnızca sipariş/contact ID'leri, tarih, tutar ve sonuç.

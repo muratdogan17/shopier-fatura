@@ -6,9 +6,9 @@ Shopier siparişlerinden **Paraşüt**'te müşteri ve **taslak satış faturas�
 
 ## Neler yapar
 
-- **Müşteri aktarımı (Faz 1a):** Ödenmiş Shopier siparişinin müşterisini Paraşüt'te e-postayla bulur, yoksa oluşturur. Aynı müşteri iki kez açılmaz.
+- **Müşteri aktarımı (Faz 1a):** Ödenmiş Shopier siparişinin müşterisini Paraşüt'te e-postayla bulur, yoksa oluşturur. Aynı müşteri iki kez açılmaz; e-posta tutmayıp ad soyad tutarsa kayıt açmadan panelde onayınızı ister.
 - **Taslak fatura (Faz 1b):** Faturası olmayan siparişler için KDV dahil Shopier fiyatlarından taslak satış faturası oluşturur; kargo ayrı satır. Shopier ürünlerini `SHOPIER-<ürün ID>` koduyla Paraşüt ürünlerine eşler, yoksa oluşturur.
-- **Fatura durumu:** Her siparişin Paraşüt'te faturası var mı, resmileşti mi gösterir (elle kesilmiş faturaları da Sipariş No ya da müşteri + tutarla eşleştirir).
+- **Fatura durumu:** Her siparişin Paraşüt'te faturası var mı, resmileşti mi gösterir (elle kesilmiş faturaları da Sipariş No ya da müşteri + tutarla eşleştirir) Eşleşmeyenleri Paraşüt fatura ID'siyle elle "faturalı" işaretleyebilirsiniz.
 - **Eksik müşteri bilgileri:** Boş TCKN/VKN ve il/ilçe alanlarını ayarlanabilir varsayılanlarla doldurur; dolu alanlara dokunmaz.
 - **Günlük güvenlik ağı:** Her sabah 08:00'de (TR) son 7 günün faturası olmayan ödenmiş siparişleri için müşteri + taslak fatura oluşturur.
 - **Admin paneli:** TailAdmin görünümlü, JavaScript'siz, Basic Auth korumalı. Her yazma işlemi önce **deneme modunda** açılır, önce tek kayıtla denenebilir.
@@ -81,6 +81,7 @@ Tarayıcıda `https://<worker>/parasut/oauth/start` adresini açın (kullanıcı
 | `/admin/backfill` | Seçilen tarihten itibaren siparişlerin müşterilerini aktarır |
 | `/admin/invoices` | Siparişlerin fatura durumu (faturası yok / resmileşmedi / resmileşti) |
 | `/admin/invoices/create` | Faturası olmayan siparişler için taslak fatura oluşturur |
+| `/admin/contacts/review` | Ad soyadı Paraşüt'teki bir müşteriyle tutan ama e-postası tutmayan siparişler: mevcut müşteriye bağla ya da yeni oluştur |
 | `/admin/contacts/defaults` | Mevcut müşterilerde eksik TCKN ve il/ilçeyi tamamlar |
 
 Önerilen sıra: müşteri aktarımı → fatura durumu → taslak fatura (önce tek siparişle deneyin, Paraşüt'te kontrol edin) → Paraşüt'te resmileştirme.

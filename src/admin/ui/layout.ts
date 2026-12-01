@@ -1,12 +1,13 @@
 import { esc, ICON } from './components';
 import styles from './styles.generated';
 
-export type NavKey = 'home' | 'invoices' | 'backfill' | 'contact-defaults';
+export type NavKey = 'home' | 'invoices' | 'backfill' | 'contact-review' | 'contact-defaults';
 
 const NAV: Array<{ key: NavKey; href: string; label: string; icon: string }> = [
 	{ key: 'home', href: '/admin', label: 'Genel durum', icon: ICON.home },
 	{ key: 'invoices', href: '/admin/invoices', label: 'Fatura durumu', icon: ICON.receipt },
 	{ key: 'backfill', href: '/admin/backfill', label: 'Müşteri aktarımı', icon: ICON.users },
+	{ key: 'contact-review', href: '/admin/contacts/review', label: 'Müşteri onayı', icon: ICON.link },
 	{ key: 'contact-defaults', href: '/admin/contacts/defaults', label: 'Eksik müşteri bilgileri', icon: ICON.idCard },
 ];
 

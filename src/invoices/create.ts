@@ -24,7 +24,7 @@ export type DraftOutcome =
 	| (Base & { action: 'will_create'; lines: LinePreview[] })
 	| (Base & { action: 'created'; invoiceId: string; totalMatches: boolean | null; parasutTotal: string | null; productsCreated: string[] })
 	| (Base & { action: 'already_exists'; invoiceId: string })
-	| (Base & { action: 'skipped'; reason: BuildSkipReason | 'needs_review' | 'no_contact'; detail: string })
+	| (Base & { action: 'skipped'; reason: BuildSkipReason | 'needs_review' | 'no_contact' | 'contact_review'; detail: string })
 	| (Base & { action: 'not_selected' })
 	| (Base & { action: 'error'; error: string });
 
@@ -90,7 +90,7 @@ export async function createDraftInvoices(deps: DraftDeps, params: DraftParams):
 
 	for (const row of [...rows].sort((a, b) => a.date.localeCompare(b.date) || a.orderId.localeCompare(b.orderId))) {
 		const base: Base = { orderId: row.orderId, date: row.date, total: row.total };
-		if (row.state === 'invoiced_draft' || row.state === 'invoiced_formalized') {
+		if (row.state === 'invoiced_draft' || row.state === 'invoiced_formalized' || row.state === 'marked') {
 			alreadyInvoiced++;
 			continue;
 		}
@@ -102,8 +102,16 @@ export async function createDraftInvoices(deps: DraftDeps, params: DraftParams):
 			outcomes.push({ ...base, action: 'skipped', reason: 'no_contact', detail: 'önce müşteri aktarımı' });
 			continue;
 		}
+		if (row.state === 'contact_review') {
+			outcomes.push({ ...base, action: 'skipped', reason: 'contact_review', detail: 'müşteri onayı bekliyor' });
+			continue;
+		}
 		if (row.state === 'error') {
 			outcomes.push({ ...base, action: 'error', error: row.error ?? 'fatura durumu okunamadı' });
+			continue;
+		}
+		if (row.state !== 'no_invoice') {
+			outcomes.push({ ...base, action: 'error', error: `beklenmeyen durum: ${row.state}` });
 			continue;
 		}
 

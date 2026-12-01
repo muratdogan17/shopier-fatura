@@ -1,4 +1,4 @@
-import { orderKvKey, type KvLike, type OrderRecord, type ParasutRequester } from '../customers/sync';
+import { orderKvKey, reviewKvKey, type KvLike, type OrderRecord, type ParasutRequester } from '../customers/sync';
 import { parseShopierOrder } from '../shopier/types';
 
 /**
@@ -11,7 +11,24 @@ import { parseShopierOrder } from '../shopier/types';
  * Resmileşme: faturanın active_e_document ilişkisi doluysa.
  */
 
-export type InvoiceState = 'no_contact' | 'no_invoice' | 'ambiguous' | 'invoiced_draft' | 'invoiced_formalized' | 'error';
+export type InvoiceState =
+	| 'no_contact'
+	/** Ad soyadı tutan müşteri var; panelden "bağla / yeni oluştur" kararı bekleniyor. */
+	| 'contact_review'
+	| 'no_invoice'
+	| 'ambiguous'
+	| 'invoiced_draft'
+	| 'invoiced_formalized'
+	/** Panelden Paraşüt fatura ID'siyle elle "faturalı" işaretlendi. */
+	| 'marked'
+	| 'error';
+
+/** order:<id> kaydında elle işaretleme (panel → Faturalı işaretle). */
+export interface MarkedInvoice {
+	id: string;
+	invoiceNo: string | null;
+	at: string;
+}
 
 export interface InvoiceSummary {
 	id: string;
@@ -28,7 +45,7 @@ export interface OrderInvoiceRow {
 	total: string;
 	contactId: string | null;
 	state: InvoiceState;
-	invoice?: { id: string; invoiceNo: string | null; matchedBy: 'order_no' | 'amount'; eDocumentType: string | null };
+	invoice?: { id: string; invoiceNo: string | null; matchedBy: 'order_no' | 'amount' | 'manual'; eDocumentType: string | null };
 	candidates?: number;
 	error?: string;
 }
@@ -150,6 +167,8 @@ export async function buildInvoiceReport(deps: InvoiceReportDeps, since?: string
 	const raw = await deps.listOrders();
 	const orders: Array<OrderForMatch & { total: string; contactId: string | null }> = [];
 	const rows: OrderInvoiceRow[] = [];
+	// Elle işaretlenmiş faturalar başka bir siparişe tutarla eşleştirilmesin.
+	const markedIds = new Set<string>();
 
 	for (const r of raw) {
 		const parsed = parseShopierOrder(r);
@@ -162,15 +181,23 @@ export async function buildInvoiceReport(deps: InvoiceReportDeps, since?: string
 		if (o.paymentStatus !== 'paid') continue;
 		const date = o.dateCreated.slice(0, 10);
 		if (since && date < since) continue;
-		const record = await deps.kv.get(orderKvKey(o.id));
-		const contactId = record ? ((JSON.parse(record) as Partial<OrderRecord>).contactId ?? null) : null;
+		const raw = await deps.kv.get(orderKvKey(o.id));
+		const record = raw ? (JSON.parse(raw) as Partial<OrderRecord> & { markedInvoice?: MarkedInvoice }) : null;
+		const contactId = record?.contactId ?? null;
+		if (record?.markedInvoice) {
+			const m = record.markedInvoice;
+			markedIds.add(m.id);
+			rows.push({ orderId: o.id, date, total: o.totals.total, contactId, state: 'marked', invoice: { id: m.id, invoiceNo: m.invoiceNo, matchedBy: 'manual', eDocumentType: null } });
+			continue;
+		}
 		orders.push({ id: o.id, date, totalCents: toCents(o.totals.total), total: o.totals.total, contactId });
 	}
 
 	const byContact = new Map<string, typeof orders>();
 	for (const o of orders) {
 		if (!o.contactId) {
-			rows.push({ orderId: o.id, date: o.date, total: o.total, contactId: null, state: 'no_contact' });
+			const inReview = (await deps.kv.get(reviewKvKey(o.id))) !== null;
+			rows.push({ orderId: o.id, date: o.date, total: o.total, contactId: null, state: inReview ? 'contact_review' : 'no_contact' });
 			continue;
 		}
 		const list = byContact.get(o.contactId) ?? [];
@@ -188,7 +215,7 @@ export async function buildInvoiceReport(deps: InvoiceReportDeps, since?: string
 			for (const o of contactOrders) rows.push({ orderId: o.id, date: o.date, total: o.total, contactId, state: 'error', error });
 			continue;
 		}
-		const matches = matchOrdersToInvoices(contactOrders, invoices);
+		const matches = matchOrdersToInvoices(contactOrders, invoices.filter((i) => !markedIds.has(i.id)));
 		for (const o of contactOrders) {
 			const m = matches.get(o.id) ?? { kind: 'none' };
 			const base = { orderId: o.id, date: o.date, total: o.total, contactId };

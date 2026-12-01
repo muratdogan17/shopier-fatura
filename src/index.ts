@@ -5,13 +5,16 @@ import {
 	renderBackfillFormPage,
 	renderBackfillPage,
 	renderContactDefaultsPage,
+	renderContactReviewPage,
 	renderDraftInvoicesPage,
 	renderHomePage,
 	renderInvoicesPage,
 	renderMessagePage,
 } from './admin/pages';
-import { LINK } from './admin/ui/components';
+import { esc, LINK } from './admin/ui/components';
 import { fillMissingContactDefaults } from './customers/fill-defaults';
+import { decideReview, listPendingReviews, type ReviewDecision } from './customers/review';
+import { markOrderInvoiced, unmarkOrderInvoiced } from './invoices/mark';
 import type { ContactDefaults } from './customers/normalize';
 import { parseVatRate } from './invoices/build';
 import { createDraftInvoices } from './invoices/create';
@@ -222,6 +225,96 @@ async function adminBackfill(req: Request, url: URL, env: Env): Promise<Response
 	return html(renderBackfillPage(result));
 }
 
+const backToInvoices = `<a class="${LINK}" href="/admin/invoices">Fatura durumuna dön</a>`;
+
+/**
+ * POST /admin/invoices/mark: siparişi Paraşüt fatura ID'siyle elle "faturalı"
+ * işaretler (fatura Paraşüt'ten okunup doğrulanır) ya da işareti kaldırır.
+ */
+async function adminMarkInvoice(req: Request, url: URL, env: Env): Promise<Response> {
+	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse();
+	if (!sameOrigin(req, url)) return text('Geçersiz köken.', 403);
+	const form = await req.formData();
+	const orderId = form.get('order');
+	if (typeof orderId !== 'string' || !/^\d+$/.test(orderId)) return html(renderMessagePage('Geçersiz sipariş ID', 'error', backToInvoices), 400);
+
+	if (form.get('unmark') === '1') {
+		const removed = await unmarkOrderInvoiced(orderId, env.TOKENS);
+		console.log('admin.invoices.unmark', { orderId, removed });
+		return html(
+			removed
+				? renderMessagePage('İşaret kaldırıldı', 'success', `${esc(orderId)} numaralı sipariş yeniden fatura eşleştirmesine giriyor. ${backToInvoices}`)
+				: renderMessagePage('İşaret bulunamadı', 'warning', backToInvoices),
+		);
+	}
+
+	const invoiceId = form.get('invoice');
+	if (typeof invoiceId !== 'string' || !/^\d{1,15}$/.test(invoiceId.trim())) {
+		return html(renderMessagePage('Geçersiz fatura ID', 'error', `Paraşüt fatura ID'si yalnızca rakam olmalı. ${backToInvoices}`), 400);
+	}
+	if (!(await getTokenStore(env).status()).linked) return notLinkedPage();
+
+	const raw = (await new ShopierClient({ pat: env.SHOPIER_PAT }).listAllOrders()).find((r) => String((r as { id?: unknown })?.id) === orderId);
+	const parsed = raw ? parseShopierOrder(raw) : null;
+	if (!parsed?.ok || parsed.order.paymentStatus !== 'paid') {
+		return html(renderMessagePage("Sipariş Shopier'de bulunamadı", 'error', `Ödenmiş bir sipariş olmalı. ${backToInvoices}`), 404);
+	}
+	const result = await markOrderInvoiced({ id: orderId, total: parsed.order.totals.total }, invoiceId.trim(), {
+		kv: env.TOKENS,
+		parasut: createParasutClient(env),
+	});
+	console.log('admin.invoices.mark', { orderId, invoiceId: invoiceId.trim(), ...(result.ok ? { ok: true } : { ok: false, reason: result.reason }) });
+	return html(
+		result.ok
+			? renderMessagePage('Faturalı olarak işaretlendi', 'success', `${esc(orderId)} → Paraşüt faturası ${result.invoiceNo ? `${esc(result.invoiceNo)} · ` : ''}#${esc(result.invoiceId)}. ${backToInvoices}`)
+			: renderMessagePage('İşaretlenmedi', 'error', `${esc(result.detail)}. ${backToInvoices}`),
+		result.ok ? 200 : 422,
+	);
+}
+
+/**
+ * /admin/contacts/review: ad soyadı tutan ama e-postası tutmayan siparişler.
+ * GET liste, POST karar (decision=link&contact=<id> ya da decision=create).
+ */
+async function adminContactReview(req: Request, url: URL, env: Env): Promise<Response> {
+	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse();
+	if (req.method === 'GET') return html(renderContactReviewPage(await listPendingReviews(env.TOKENS)));
+
+	if (!sameOrigin(req, url)) return text('Geçersiz köken.', 403);
+	const form = await req.formData();
+	const orderId = form.get('order');
+	const kind = form.get('decision');
+	const contact = form.get('contact');
+	if (typeof orderId !== 'string' || !/^\d+$/.test(orderId)) return html(renderMessagePage('Geçersiz sipariş ID', 'error', ''), 400);
+	let decision: ReviewDecision;
+	if (kind === 'create') decision = { kind: 'create' };
+	else if (kind === 'link' && typeof contact === 'string' && /^\d+$/.test(contact)) decision = { kind: 'link', contactId: contact };
+	else return html(renderMessagePage('Geçersiz karar', 'error', ''), 400);
+	if (!(await getTokenStore(env).status()).linked) return notLinkedPage();
+
+	const shopier = new ShopierClient({ pat: env.SHOPIER_PAT });
+	const result = await decideReview(orderId, decision, {
+		kv: env.TOKENS,
+		parasut: createParasutClient(env),
+		listOrders: () => shopier.listAllOrders(),
+		contactDefaults: contactDefaultsFromEnv(env),
+	});
+	console.log('admin.contacts.review', { orderId, decision: decision.kind, ...(result.ok ? { outcome: result.outcome } : { error: result.error }) });
+
+	let flash: Parameters<typeof renderContactReviewPage>[1];
+	if (!result.ok) flash = { tone: 'error', title: 'Karar uygulanamadı', body: esc(result.error) };
+	else if (result.outcome.action === 'linked' || result.outcome.action === 'created') {
+		const verb = result.outcome.action === 'linked' ? 'mevcut müşteriye bağlandı' : 'için yeni müşteri oluşturuldu';
+		flash = {
+			tone: 'success',
+			title: `${orderId} ${verb}`,
+			body: `contact ${esc(result.outcome.contactId)}. Faturası taslak fatura oluşturma sayfasından ya da yarın sabahki otomatik çalışmada açılır. <a class="${LINK}" href="/admin/invoices/create">Taslak fatura oluştur</a>`,
+		};
+	} else if (result.outcome.action === 'error') flash = { tone: 'error', title: 'Paraşüt hatası', body: esc(result.outcome.error) };
+	else flash = { tone: 'success', title: `${orderId}: ${result.outcome.action}`, body: '' };
+	return html(renderContactReviewPage(await listPendingReviews(env.TOKENS), flash));
+}
+
 /** wrangler var'larından müşteri varsayılanları (tek yerden). */
 function contactDefaultsFromEnv(env: Env): ContactDefaults {
 	return { taxNumber: env.DEFAULT_TAX_NUMBER, city: env.DEFAULT_CITY, district: env.DEFAULT_DISTRICT };
@@ -321,6 +414,10 @@ export default {
 		}
 		if (path === '/admin/backfill' && (req.method === 'GET' || req.method === 'POST')) {
 			return adminBackfill(req, url, env);
+		}
+		if (path === '/admin/invoices/mark' && req.method === 'POST') return adminMarkInvoice(req, url, env);
+		if (path === '/admin/contacts/review' && (req.method === 'GET' || req.method === 'POST')) {
+			return adminContactReview(req, url, env);
 		}
 		if (path === '/admin/contacts/defaults' && (req.method === 'GET' || req.method === 'POST')) {
 			return adminContactDefaults(req, url, env);

@@ -151,6 +151,55 @@ describe('/admin/backfill', () => {
 	});
 });
 
+describe('/admin/invoices/mark', () => {
+	const post = (headers: Record<string, string>, body: string) =>
+		exports.default.fetch(`${BASE}/admin/invoices/mark`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...headers }, body });
+	it('şifresiz 401', async () => {
+		expect((await post({ Origin: BASE }, 'order=1&invoice=2')).status).toBe(401);
+	});
+	it('başka kökenden 403', async () => {
+		expect((await post({ ...ADMIN, Origin: 'https://kotu.example' }, 'order=1&invoice=2')).status).toBe(403);
+	});
+	it.each([
+		['geçersiz sipariş', 'order=..%2Fx&invoice=2'],
+		['geçersiz fatura ID', 'order=1&invoice=2%2Fe_archives'],
+		['fatura ID yok', 'order=1'],
+	])('%s → 400', async (_n, body) => {
+		expect((await post({ ...ADMIN, Origin: BASE }, body)).status).toBe(400);
+	});
+	it('Paraşüt bağlı değilken 409', async () => {
+		expect((await post({ ...ADMIN, Origin: BASE }, 'order=1&invoice=2')).status).toBe(409);
+	});
+	it('işaret yoksa kaldırma uyarı verir', async () => {
+		const res = await post({ ...ADMIN, Origin: BASE }, 'order=1&unmark=1');
+		expect(res.status).toBe(200);
+		expect(await res.text()).toContain('İşaret bulunamadı');
+	});
+});
+
+describe('/admin/contacts/review', () => {
+	const post = (headers: Record<string, string>, body: string) =>
+		exports.default.fetch(`${BASE}/admin/contacts/review`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...headers }, body });
+	it('şifresiz 401', async () => {
+		expect((await exports.default.fetch(`${BASE}/admin/contacts/review`)).status).toBe(401);
+	});
+	it('liste boşken sayfa açılır', async () => {
+		const res = await exports.default.fetch(`${BASE}/admin/contacts/review`, { headers: ADMIN });
+		expect(res.status).toBe(200);
+		expect(await res.text()).toContain('Karar bekleyen sipariş yok.');
+	});
+	it('başka kökenden 403', async () => {
+		expect((await post({ ...ADMIN, Origin: 'https://kotu.example' }, 'order=1&decision=create')).status).toBe(403);
+	});
+	it.each([
+		['geçersiz sipariş', 'order=x&decision=create'],
+		['geçersiz karar', 'order=1&decision=sil'],
+		['bağla ama contact yok', 'order=1&decision=link'],
+	])('%s → 400', async (_n, body) => {
+		expect((await post({ ...ADMIN, Origin: BASE }, body)).status).toBe(400);
+	});
+});
+
 describe('/admin/contacts/defaults', () => {
 	it('eski /admin/contacts/tax-number adresi yeni sayfaya yönlenir', async () => {
 		const res = await exports.default.fetch(`${BASE}/admin/contacts/tax-number`, { redirect: 'manual' });

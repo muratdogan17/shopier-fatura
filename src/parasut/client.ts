@@ -19,6 +19,8 @@ const ALLOWED_ENDPOINTS: ReadonlyArray<{ method: HttpMethod; path: RegExp }> = [
 	{ method: 'PUT', path: /^\/contacts\/\d+$/ },
 	{ method: 'GET', path: /^\/sales_invoices$/ },
 	{ method: 'POST', path: /^\/sales_invoices$/ },
+	// Panel → "Faturalı işaretle": girilen fatura ID'sini doğrulamak için (yalnızca okuma).
+	{ method: 'GET', path: /^\/sales_invoices\/\d+$/ },
 	// Fatura satırlarında ürün/hizmet zorunlu (Paraşüt 422 "Ürün/hizmet doldurulmalı", 2026-11-24).
 	{ method: 'GET', path: /^\/products$/ },
 	{ method: 'POST', path: /^\/products$/ },
