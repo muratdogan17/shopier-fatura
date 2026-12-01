@@ -59,43 +59,98 @@ export function toCents(v: unknown): number | null {
 interface JsonApiInvoice {
 	id: string;
 	attributes?: Record<string, unknown>;
-	relationships?: { active_e_document?: { data?: { id?: string; type?: string } | null } };
+	relationships?: {
+		active_e_document?: { data?: { id?: string; type?: string } | null };
+		contact?: { data?: { id?: string | number; type?: string } | null };
+	};
 }
 
-const MAX_INVOICE_PAGES = 4;
+/**
+ * Toplu listede en fazla bu kadar sayfa (25'lik) okunur: Workers Free'de istek
+ * başına 50 dış alt istek var; Shopier sayfaları ve token için pay kalmalı.
+ */
+export const MAX_INVOICE_LIST_PAGES = 30;
 
-/** Bir müşterinin satış faturaları (iade/teklif/iptal hariç), en yeniden eskiye. */
-export async function fetchContactInvoices(parasut: ParasutRequester, contactId: string): Promise<InvoiceSummary[]> {
-	const out: InvoiceSummary[] = [];
-	for (let page = 1; page <= MAX_INVOICE_PAGES; page++) {
+export class InvoiceListShapeError extends Error {
+	constructor() {
+		super("Paraşüt fatura listesinde müşteri (contact) ilişkisi gelmedi; eşleştirme yapılamıyor");
+		this.name = 'InvoiceListShapeError';
+	}
+}
+
+export interface InvoiceIndex {
+	/** contact ID → o müşterinin satış faturaları (en yeniden eskiye). */
+	byContact: Map<string, InvoiceSummary[]>;
+	/**
+	 * Sayfa sınırına takıldıysa okunan en eski düzenleme tarihi; bu tarihten
+	 * önceki siparişlerin faturası listede olmayabilir. Hepsi okunduysa null.
+	 */
+	truncatedBefore: string | null;
+	requests: number;
+}
+
+function toSummary(inv: JsonApiInvoice): InvoiceSummary {
+	const a = inv.attributes ?? {};
+	const orderNo = typeof a.order_no === 'string' && a.order_no.trim() ? a.order_no.trim() : null;
+	const invoiceNo = typeof a.invoice_no === 'string' && a.invoice_no.trim() ? a.invoice_no.trim() : null;
+	return {
+		id: String(inv.id),
+		invoiceNo,
+		orderNo,
+		netTotalCents: toCents(a.net_total),
+		issueDate: typeof a.issue_date === 'string' ? a.issue_date.slice(0, 10) : '',
+		eDocumentType: inv.relationships?.active_e_document?.data?.type ?? null,
+	};
+}
+
+/**
+ * Satış faturalarını müşteri başına ayrı sorgu yerine toplu, en yeniden eskiye
+ * okur ve müşteriye göre gruplar (Temel paket 10 istek/10 sn: müşteri başına
+ * sorgu 22 müşteride ~20 sn sürüyordu). `oldestDate` (YYYY-MM-DD) öncesine
+ * inen sayfadan sonra durur; eşleştirme zaten sipariş tarihinden önceki
+ * faturaları tutarla eşleştirmez.
+ */
+export async function fetchInvoiceIndex(parasut: ParasutRequester, oldestDate: string): Promise<InvoiceIndex> {
+	const byContact = new Map<string, InvoiceSummary[]>();
+	let requests = 0;
+	let seen = 0;
+	let withContact = 0;
+	for (let page = 1; ; page++) {
 		const res = await parasut.request<{ data?: JsonApiInvoice[]; meta?: { total_pages?: number } }>('GET', '/sales_invoices', {
 			query: {
-				'filter[contact_id]': contactId,
 				'filter[item_type]': 'invoice',
-				include: 'active_e_document',
+				include: 'active_e_document,contact',
 				sort: '-issue_date',
 				'page[size]': '25',
 				'page[number]': String(page),
 			},
 		});
-		for (const inv of res.data ?? []) {
-			const a = inv.attributes ?? {};
-			if (a.item_type !== undefined && a.item_type !== 'invoice') continue;
-			const orderNo = typeof a.order_no === 'string' && a.order_no.trim() ? a.order_no.trim() : null;
-			const invoiceNo = typeof a.invoice_no === 'string' && a.invoice_no.trim() ? a.invoice_no.trim() : null;
-			out.push({
-				id: String(inv.id),
-				invoiceNo,
-				orderNo,
-				netTotalCents: toCents(a.net_total),
-				issueDate: typeof a.issue_date === 'string' ? a.issue_date.slice(0, 10) : '',
-				eDocumentType: inv.relationships?.active_e_document?.data?.type ?? null,
-			});
+		requests++;
+		const data = res.data ?? [];
+		let oldestOnPage: string | null = null;
+		for (const inv of data) {
+			if (inv.attributes?.item_type !== undefined && inv.attributes.item_type !== 'invoice') continue;
+			seen++;
+			const summary = toSummary(inv);
+			if (summary.issueDate && (oldestOnPage === null || summary.issueDate < oldestOnPage)) oldestOnPage = summary.issueDate;
+			const contactId = inv.relationships?.contact?.data?.id;
+			if (contactId === undefined || contactId === null || String(contactId) === '') continue;
+			withContact++;
+			const list = byContact.get(String(contactId)) ?? [];
+			list.push(summary);
+			byContact.set(String(contactId), list);
 		}
 		const totalPages = res.meta?.total_pages;
-		if (!totalPages || page >= totalPages) break;
+		const done = !totalPages || page >= totalPages || data.length === 0 || (oldestOnPage !== null && oldestOnPage < oldestDate);
+		if (done) break;
+		if (page >= MAX_INVOICE_LIST_PAGES) {
+			if (seen > 0 && withContact === 0) throw new InvoiceListShapeError();
+			return { byContact, truncatedBefore: oldestOnPage, requests };
+		}
 	}
-	return out;
+	// Beklenmeyen yanıt şekli faturası olan siparişleri "faturası yok" göstermesin.
+	if (seen > 0 && withContact === 0) throw new InvoiceListShapeError();
+	return { byContact, truncatedBefore: null, requests };
 }
 
 export interface OrderForMatch {
@@ -205,18 +260,33 @@ export async function buildInvoiceReport(deps: InvoiceReportDeps, since?: string
 		byContact.set(o.contactId, list);
 	}
 
+	let index: InvoiceIndex | null = null;
+	let indexError: string | null = null;
+	if (byContact.size > 0) {
+		const oldest = [...byContact.values()].flat().reduce((min, o) => (o.date < min ? o.date : min), '9999-12-31');
+		try {
+			index = await fetchInvoiceIndex(deps.parasut, oldest);
+		} catch (err) {
+			indexError = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+		}
+	}
+
 	for (const [contactId, contactOrders] of byContact) {
 		contactOrders.sort((a, b) => a.date.localeCompare(b.date));
-		let invoices: InvoiceSummary[];
-		try {
-			invoices = await fetchContactInvoices(deps.parasut, contactId);
-		} catch (err) {
-			const error = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-			for (const o of contactOrders) rows.push({ orderId: o.id, date: o.date, total: o.total, contactId, state: 'error', error });
+		if (!index) {
+			for (const o of contactOrders) rows.push({ orderId: o.id, date: o.date, total: o.total, contactId, state: 'error', error: indexError ?? 'Fatura listesi okunamadı' });
 			continue;
 		}
-		const matches = matchOrdersToInvoices(contactOrders, invoices.filter((i) => !markedIds.has(i.id)));
+		const truncated = index.truncatedBefore;
+		const covered = truncated ? contactOrders.filter((o) => o.date >= truncated) : contactOrders;
 		for (const o of contactOrders) {
+			if (truncated && o.date < truncated) {
+				rows.push({ orderId: o.id, date: o.date, total: o.total, contactId, state: 'error', error: "Paraşüt'teki fatura listesi çok uzun; daha yakın bir başlangıç tarihi seçin" });
+			}
+		}
+		const invoices = index.byContact.get(contactId) ?? [];
+		const matches = matchOrdersToInvoices(covered, invoices.filter((i) => !markedIds.has(i.id)));
+		for (const o of covered) {
 			const m = matches.get(o.id) ?? { kind: 'none' };
 			const base = { orderId: o.id, date: o.date, total: o.total, contactId };
 			if (m.kind === 'none') rows.push({ ...base, state: 'no_invoice' });

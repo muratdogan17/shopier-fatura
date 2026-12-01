@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderContactDefaultsPage } from '../../src/admin/pages';
-import { fillMissingContactDefaults, missingDefaults } from '../../src/customers/fill-defaults';
+import { DEFAULTS_OK_KEY, fillMissingContactDefaults, missingDefaults, readCompleteContacts, rememberCompleteContacts } from '../../src/customers/fill-defaults';
+import { MemoryKv } from '../fixtures';
 import { ParasutClient, SlidingWindowRateLimiter } from '../../src/parasut/client';
 import { fakeClock, fakeFetch, json } from '../helpers';
 
@@ -163,5 +164,38 @@ describe('renderContactDefaultsPage', () => {
 	it('hata varken buton yok', () => {
 		const page = renderContactDefaultsPage([{ contactId: '10', action: 'error', error: 'x' }], false, DEFAULTS);
 		expect(page).not.toContain('action="/admin/contacts/defaults"');
+	});
+});
+
+describe('tam bulunan müşterileri hatırlama', () => {
+	it('tam ve güncellenenleri ekler, yeni yoksa yazmaz', async () => {
+		const kv = new MemoryKv();
+		const known = await readCompleteContacts(kv);
+		expect(known.size).toBe(0);
+		const added = await rememberCompleteContacts(kv, known, [
+			{ contactId: '1', action: 'skip_complete' },
+			{ contactId: '2', action: 'updated', fields: ['city'] },
+			{ contactId: '3', action: 'will_update', fields: ['city'] },
+			{ contactId: '4', action: 'error', error: 'x' },
+		]);
+		expect(added).toBe(2);
+		expect([...(await readCompleteContacts(kv))]).toEqual(['1', '2']);
+
+		const put = vi.spyOn(kv, 'put');
+		expect(await rememberCompleteContacts(kv, await readCompleteContacts(kv), [{ contactId: '1', action: 'skip_complete' }])).toBe(0);
+		expect(put).not.toHaveBeenCalled();
+	});
+
+	it('bozuk kayıt boş liste sayılır', async () => {
+		const kv = new MemoryKv();
+		await kv.put(DEFAULTS_OK_KEY, '{bozuk');
+		expect((await readCompleteContacts(kv)).size).toBe(0);
+	});
+
+	it('sayfa atlanan müşteri sayısını ve yeniden kontrol linkini gösterir', () => {
+		const page = renderContactDefaultsPage([], false, DEFAULTS, undefined, 21);
+		expect(page).toContain('21 müşterinin bilgileri daha önce tam bulundu');
+		expect(page).toContain('href="/admin/contacts/defaults?hepsi=1"');
+		expect(page).toContain('Kontrol edilecek yeni müşteri yok.');
 	});
 });

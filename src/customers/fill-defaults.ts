@@ -139,3 +139,34 @@ export async function fillMissingContactDefaults(
 	}
 	return out;
 }
+
+/**
+ * KV: defaults-ok → bilgileri tam bulunmuş (ya da varsayılanlarla tamamlanmış)
+ * contact ID'leri. Panel sonraki açılışlarda bunları Paraşüt'e sormaz (her
+ * müşteri kartı ayrı istek; Temel paket 10 istek/10 sn). Tek anahtar: KV
+ * günlük yazma sınırı. Paraşüt'te elle alan silinirse "tümünü yeniden kontrol
+ * et" ile görülür.
+ */
+export const DEFAULTS_OK_KEY = 'defaults-ok';
+
+type SimpleKv = { get(key: string): Promise<string | null>; put(key: string, value: string): Promise<void> };
+
+export async function readCompleteContacts(kv: SimpleKv): Promise<Set<string>> {
+	const raw = await kv.get(DEFAULTS_OK_KEY);
+	if (!raw) return new Set();
+	try {
+		const list = JSON.parse(raw);
+		return new Set(Array.isArray(list) ? list.map(String) : []);
+	} catch {
+		return new Set();
+	}
+}
+
+/** Sonuçlarda tam çıkan / güncellenen müşterileri listeye ekler; yeni yoksa yazmaz. */
+export async function rememberCompleteContacts(kv: SimpleKv, known: Set<string>, outcomes: FillOutcome[]): Promise<number> {
+	const next = new Set(known);
+	for (const o of outcomes) if (o.action === 'skip_complete' || o.action === 'updated') next.add(o.contactId);
+	const added = next.size - known.size;
+	if (added > 0) await kv.put(DEFAULTS_OK_KEY, JSON.stringify([...next].sort()));
+	return added;
+}

@@ -389,7 +389,14 @@ const FILL: Record<FillOutcome['action'], { label: string; tone: Tone }> = {
 
 const FIELD_LABEL: Record<FillField, string> = { tax_number: 'TCKN/VKN', city: 'İl', district: 'İlçe' };
 
-export function renderContactDefaultsPage(outcomes: FillOutcome[], apply: boolean, defaults: ContactDefaults, names?: NameMap): string {
+export function renderContactDefaultsPage(
+	outcomes: FillOutcome[],
+	apply: boolean,
+	defaults: ContactDefaults,
+	names?: NameMap,
+	/** Önceden tam bulunduğu için bu açılışta Paraşüt'e sorulmayan müşteri sayısı. */
+	knownComplete = 0,
+): string {
 	const rows = outcomes.map((o) => {
 		const fields = 'fields' in o ? o.fields.map((f) => FIELD_LABEL[f]).join(', ') : '';
 		const detail =
@@ -419,13 +426,23 @@ export function renderContactDefaultsPage(outcomes: FillOutcome[], apply: boolea
 				? alert('error', 'Hata varken güncelleme kapalı')
 				: '';
 
+	const knownCompleteNote = knownComplete
+		? `<p class="mb-4 text-sm text-gray-500 dark:text-gray-400">${knownComplete} müşterinin bilgileri daha önce tam bulundu; sayfa hızlı açılsın diye Paraşüt'e yeniden sorulmadı. <a class="${LINK}" href="/admin/contacts/defaults?hepsi=1">Tümünü yeniden kontrol et</a></p>`
+		: '';
 	const rules = `Yalnızca <b>boş</b> alanlar doldurulur: TCKN/VKN boşsa <b>${esc(defaults.taxNumber ?? '—')}</b>; il ve ilçe <b>ikisi de</b> boşsa <b>${esc(defaults.city ?? '—')} / ${esc(defaults.district ?? '—')}</b>. Dolu alanlara ve kategori ya da yetkili kişi bağlı kayıtlara dokunulmaz.`;
 
 	return renderLayout({
 		title: 'Eksik müşteri bilgileri',
 		active: 'contact-defaults',
 		headerExtra: modeBadge(!apply),
-		body: [notice, card('Siparişlere bağlı müşteriler', `${table(['Müşteri / Paraşüt contact', 'Sonuç', 'Alanlar'], rows, 'Henüz işlenmiş sipariş yok.')}${forms}`, rules)].join(''),
+		body: [
+			notice,
+			card(
+				'Siparişlere bağlı müşteriler',
+				`${knownCompleteNote}${table(['Müşteri / Paraşüt contact', 'Sonuç', 'Alanlar'], rows, knownComplete ? 'Kontrol edilecek yeni müşteri yok.' : 'Henüz işlenmiş sipariş yok.')}${forms}`,
+				rules,
+			),
+		].join(''),
 	});
 }
 

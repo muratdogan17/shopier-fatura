@@ -14,7 +14,7 @@ import {
 } from './admin/pages';
 import { esc, LINK } from './admin/ui/components';
 import { orderNames } from './admin/names';
-import { fillMissingContactDefaults } from './customers/fill-defaults';
+import { fillMissingContactDefaults, readCompleteContacts, rememberCompleteContacts } from './customers/fill-defaults';
 import { decideReview, listPendingReviews, type ReviewDecision } from './customers/review';
 import { markOrderInvoiced, unmarkOrderInvoiced } from './invoices/mark';
 import type { ContactDefaults } from './customers/normalize';
@@ -23,6 +23,8 @@ import { createDraftInvoices } from './invoices/create';
 import { buildInvoiceReport } from './invoices/status';
 import { PARASUT_CALLBACK_PATH } from './parasut/config';
 import { createParasutClient } from './parasut/factory';
+import type { HttpMethod, RequestOptions } from './parasut/client';
+import type { ParasutRequester } from './customers/sync';
 import { type CompleteAuthorizationResult, getTokenStore } from './parasut/token-store';
 import { isAdminPassword, isAuthorizedAdmin, isSameOriginPost, unauthorizedResponse } from './security';
 import { clearSessionCookieHeader, createSessionToken, safeNext, sessionCookieHeader } from './admin/session';
@@ -69,6 +71,18 @@ const notLinkedPage = () =>
 	);
 
 const sameOrigin = isSameOriginPost;
+
+/** Sayfa loglarına Paraşüt istek sayısı yazmak için sayan sarmalayıcı (yavaşlık teşhisi). */
+function countingParasut(client: ParasutRequester): ParasutRequester & { count: () => number } {
+	let n = 0;
+	return {
+		request<T>(method: HttpMethod, path: string, opts?: RequestOptions): Promise<T> {
+			n++;
+			return client.request<T>(method, path, opts);
+		},
+		count: () => n,
+	};
+}
 
 /** Bugünden 7 gün önce, TR saatine göre YYYY-MM-DD. */
 function defaultSince(): string {
@@ -177,11 +191,14 @@ async function adminInvoices(req: Request, url: URL, env: Env): Promise<Response
 	}
 	if (!(await getTokenStore(env).status()).linked) return notLinkedPage();
 
+	const started = Date.now();
 	const rawOrders = await new ShopierClient({ pat: env.SHOPIER_PAT }).listAllOrders();
-	const rows = await buildInvoiceReport({ listOrders: async () => rawOrders, kv: env.TOKENS, parasut: createParasutClient(env) }, rawSince);
+	const shopierMs = Date.now() - started;
+	const parasut = countingParasut(createParasutClient(env));
+	const rows = await buildInvoiceReport({ listOrders: async () => rawOrders, kv: env.TOKENS, parasut }, rawSince);
 	const counts: Record<string, number> = {};
 	for (const r of rows) counts[r.state] = (counts[r.state] ?? 0) + 1;
-	console.log('admin.invoices', { since: rawSince ?? null, counts, errors: rows.filter((r) => r.state === 'error').map((r) => ({ orderId: r.orderId, error: r.error })) });
+	console.log('admin.invoices', { since: rawSince ?? null, ms: Date.now() - started, shopierMs, parasutRequests: parasut.count(), counts, errors: rows.filter((r) => r.state === 'error').map((r) => ({ orderId: r.orderId, error: r.error })) });
 	return html(renderInvoicesPage(rows, filter, rawSince, orderNames(rawOrders)));
 }
 
@@ -205,10 +222,14 @@ async function adminCreateInvoices(req: Request, url: URL, env: Env): Promise<Re
 	if (vatRate === null) return text('VAT_RATE geçersiz (ör. "20").', 500);
 	if (!(await getTokenStore(env).status()).linked) return notLinkedPage();
 
+	const started = Date.now();
 	const rawOrders = await new ShopierClient({ pat: env.SHOPIER_PAT }).listAllOrders();
-	const result = await createDraftInvoices({ rawOrders, kv: env.TOKENS, parasut: createParasutClient(env), vatRate }, { apply, only });
+	const parasut = countingParasut(createParasutClient(env));
+	const result = await createDraftInvoices({ rawOrders, kv: env.TOKENS, parasut, vatRate }, { apply, only });
 	console.log('admin.invoices.create', {
 		apply,
+		ms: Date.now() - started,
+		parasutRequests: parasut.count(),
 		only: only ?? null,
 		alreadyInvoiced: result.alreadyInvoiced,
 		remaining: result.remaining,
@@ -243,15 +264,19 @@ async function adminBackfill(req: Request, url: URL, env: Env): Promise<Response
 
 	if (!(await getTokenStore(env).status()).linked) return notLinkedPage();
 
+	const started = Date.now();
 	const rawOrders = await new ShopierClient({ pat: env.SHOPIER_PAT }).listAllOrders();
+	const parasut = countingParasut(createParasutClient(env));
 	const result = await runBackfill(params, {
 		listOrders: async () => rawOrders,
 		kv: env.TOKENS,
-		parasut: createParasutClient(env),
+		parasut,
 		contactDefaults: contactDefaultsFromEnv(env),
 	});
 	console.log('admin.backfill', {
 		dryRun,
+		ms: Date.now() - started,
+		parasutRequests: parasut.count(),
 		since: params.since,
 		matched: result.matched,
 		remaining: result.remaining,
@@ -385,12 +410,20 @@ async function adminContactDefaults(req: Request, url: URL, env: Env): Promise<R
 	if (!defaults.city?.trim() || !defaults.district?.trim()) return text('DEFAULT_CITY ve DEFAULT_DISTRICT tanımlı olmalı.', 500);
 	if (!(await getTokenStore(env).status()).linked) return notLinkedPage();
 
-	const contactIds = await contactIdsFromOrderRecords(env.TOKENS);
+	const allIds = [...new Set(await contactIdsFromOrderRecords(env.TOKENS))];
+	// Önceden tam bulunanlar Paraşüt'e yeniden sorulmaz (?hepsi=1 ile hepsi). "only" seçiliyse o kayıt her zaman okunur.
+	const known = await readCompleteContacts(env.TOKENS);
+	const recheckAll = !apply && url.searchParams.get('hepsi') === '1';
+	const contactIds = recheckAll ? allIds : allIds.filter((id) => !known.has(id) || id === only);
+	const skippedKnown = allIds.length - contactIds.length;
 	// Ad soyadlar ayrı haritada: outcomes loglanıyor, kişisel veri içermemeli.
 	const names = new Map<string, string>();
-	const outcomes = await fillMissingContactDefaults(contactIds, defaults, createParasutClient(env), { apply, only }, names);
-	console.log('admin.contact_defaults', { apply, only, outcomes });
-	return html(renderContactDefaultsPage(outcomes, apply, defaults, names));
+	const started = Date.now();
+	const parasut = countingParasut(createParasutClient(env));
+	const outcomes = await fillMissingContactDefaults(contactIds, defaults, parasut, { apply, only }, names);
+	const remembered = await rememberCompleteContacts(env.TOKENS, known, outcomes);
+	console.log('admin.contact_defaults', { apply, only, recheckAll, skippedKnown, remembered, ms: Date.now() - started, parasutRequests: parasut.count(), outcomes });
+	return html(renderContactDefaultsPage(outcomes, apply, defaults, names, skippedKnown));
 }
 
 /**

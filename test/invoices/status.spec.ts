@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderInvoicesPage } from '../../src/admin/pages';
 import type { ParasutRequester } from '../../src/customers/sync';
-import { buildInvoiceReport, fetchContactInvoices, matchOrdersToInvoices, toCents, type InvoiceSummary } from '../../src/invoices/status';
+import { buildInvoiceReport, fetchInvoiceIndex, MAX_INVOICE_LIST_PAGES, matchOrdersToInvoices, toCents, type InvoiceSummary } from '../../src/invoices/status';
 import { makeOrder, MemoryKv } from '../fixtures';
 
 const inv = (id: string, o: Partial<InvoiceSummary> = {}): InvoiceSummary => ({
@@ -71,43 +71,68 @@ describe('matchOrdersToInvoices', () => {
 	});
 });
 
-describe('fetchContactInvoices', () => {
-	it('filtreler, e-belge türü ve sayfalama', async () => {
-		const request = vi
-			.fn()
-			.mockResolvedValueOnce({
-				data: [
-					{
-						id: '11',
-						attributes: { item_type: 'invoice', invoice_no: 'ABC2026000000001', order_no: ' 900000001 ', net_total: '250.0', issue_date: '2026-11-20' },
-						relationships: { active_e_document: { data: { id: '5', type: 'e_archives' } } },
-					},
-				],
-				meta: { total_pages: 2 },
-			})
-			.mockResolvedValueOnce({
-				data: [{ id: '12', attributes: { item_type: 'invoice', net_total: 100, issue_date: '2026-11-21' }, relationships: { active_e_document: { data: null } } }],
-				meta: { total_pages: 2 },
-			});
-		const out = await fetchContactInvoices({ request } as unknown as ParasutRequester, '77');
+const listed = (id: string, contact: string | null, attrs: Record<string, unknown>, eDoc: string | null = null) => ({
+	id,
+	attributes: { item_type: 'invoice', ...attrs },
+	relationships: { active_e_document: { data: eDoc ? { id: 'e', type: eDoc } : null }, ...(contact ? { contact: { data: { id: contact, type: 'contacts' } } } : {}) },
+});
 
-		expect(request).toHaveBeenCalledTimes(2);
+describe('fetchInvoiceIndex', () => {
+	it('toplu liste: tek sorgu, müşteriye göre gruplar, e-belge türü', async () => {
+		const request = vi.fn().mockResolvedValueOnce({
+			data: [
+				listed('11', '77', { invoice_no: 'ABC2026000000001', order_no: ' 900000001 ', net_total: '250.0', issue_date: '2026-11-20' }, 'e_archives'),
+				listed('12', '78', { net_total: 100, issue_date: '2026-11-19' }),
+			],
+			meta: { total_pages: 1 },
+		});
+		const out = await fetchInvoiceIndex({ request } as unknown as ParasutRequester, '2026-11-01');
+		expect(request).toHaveBeenCalledTimes(1);
 		const [method, path, opts] = request.mock.calls[0];
 		expect([method, path]).toEqual(['GET', '/sales_invoices']);
-		expect(opts.query).toMatchObject({ 'filter[contact_id]': '77', 'filter[item_type]': 'invoice', include: 'active_e_document', 'page[number]': '1' });
-		expect(out).toEqual([
-			{ id: '11', invoiceNo: 'ABC2026000000001', orderNo: '900000001', netTotalCents: 25000, issueDate: '2026-11-20', eDocumentType: 'e_archives' },
-			{ id: '12', invoiceNo: null, orderNo: null, netTotalCents: 10000, issueDate: '2026-11-21', eDocumentType: null },
-		]);
+		expect(opts.query).toMatchObject({ 'filter[item_type]': 'invoice', include: 'active_e_document,contact', sort: '-issue_date', 'page[size]': '25', 'page[number]': '1' });
+		expect(opts.query['filter[contact_id]']).toBeUndefined();
+		expect(out.byContact.get('77')).toEqual([{ id: '11', invoiceNo: 'ABC2026000000001', orderNo: '900000001', netTotalCents: 25000, issueDate: '2026-11-20', eDocumentType: 'e_archives' }]);
+		expect(out.byContact.get('78')?.[0]).toMatchObject({ id: '12', netTotalCents: 10000, eDocumentType: null });
+		expect(out).toMatchObject({ truncatedBefore: null, requests: 1 });
+	});
+
+	it('en eski sipariş tarihinin gerisine inen sayfadan sonra durur', async () => {
+		const request = vi
+			.fn()
+			.mockResolvedValueOnce({ data: [listed('1', '7', { net_total: 1, issue_date: '2026-11-20' })], meta: { total_pages: 9 } })
+			.mockResolvedValueOnce({ data: [listed('2', '7', { net_total: 1, issue_date: '2026-11-10' }), listed('3', '7', { net_total: 1, issue_date: '2026-10-01' })], meta: { total_pages: 9 } });
+		const out = await fetchInvoiceIndex({ request } as unknown as ParasutRequester, '2026-11-15');
+		expect(request).toHaveBeenCalledTimes(2);
+		expect(out.byContact.get('7')?.map((i) => i.id)).toEqual(['1', '2', '3']);
+		expect(out.truncatedBefore).toBeNull();
+	});
+
+	it('sayfa sınırına takılırsa okunan en eski tarihi bildirir', async () => {
+		let page = 0;
+		const request = vi.fn(async () => {
+			page++;
+			return { data: [listed(String(page), '7', { net_total: 1, issue_date: '2026-11-20' })], meta: { total_pages: 999 } };
+		});
+		const out = await fetchInvoiceIndex({ request } as unknown as ParasutRequester, '2020-01-01');
+		expect(request).toHaveBeenCalledTimes(MAX_INVOICE_LIST_PAGES);
+		expect(out.truncatedBefore).toBe('2026-11-20');
+	});
+
+	it('listede müşteri ilişkisi hiç gelmezse "faturası yok" demek yerine hata verir', async () => {
+		const request = vi.fn().mockResolvedValueOnce({ data: [listed('1', null, { net_total: 1, issue_date: '2026-11-20' })], meta: { total_pages: 1 } });
+		await expect(fetchInvoiceIndex({ request } as unknown as ParasutRequester, '2026-11-01')).rejects.toThrow('müşteri (contact) ilişkisi gelmedi');
 	});
 });
 
 describe('buildInvoiceReport', () => {
 	function deps(invoicesByContact: Record<string, unknown[]>) {
 		const kv = new MemoryKv();
-		const request = vi.fn(async (_m: string, _p: string, opts: { query: Record<string, string> }) => ({
-			data: invoicesByContact[opts.query['filter[contact_id]']] ?? [],
-		}));
+		// Toplu liste: her faturaya müşteri ilişkisi eklenir.
+		const data = Object.entries(invoicesByContact).flatMap(([contact, list]) =>
+			(list as Array<{ relationships?: Record<string, unknown> }>).map((i) => ({ ...i, relationships: { ...i.relationships, contact: { data: { id: contact, type: 'contacts' } } } })),
+		);
+		const request = vi.fn(async () => ({ data, meta: { total_pages: 1 } }));
 		return { kv, request, parasut: { request } as unknown as ParasutRequester };
 	}
 
@@ -135,8 +160,8 @@ describe('buildInvoiceReport', () => {
 			'4': 'no_contact',
 		});
 		expect(rows.find((r) => r.orderId === '3')?.invoice?.matchedBy).toBe('order_no');
-		// Müşteri başına bir istek; müşterisi olmayan sipariş için istek yok.
-		expect(request).toHaveBeenCalledTimes(3);
+		// Müşteri sayısından bağımsız tek toplu istek.
+		expect(request).toHaveBeenCalledTimes(1);
 	});
 
 	it('since filtresi', async () => {
@@ -148,7 +173,7 @@ describe('buildInvoiceReport', () => {
 		expect(rows.map((r) => r.orderId)).toEqual(['2']);
 	});
 
-	it('Paraşüt hatası o müşterinin siparişlerinde HATA olarak görünür', async () => {
+	it('Paraşüt hatası müşterisi olan siparişlerde HATA olarak görünür', async () => {
 		const kv = new MemoryKv();
 		await kv.put('order:1', JSON.stringify({ contactId: 'C1' }));
 		const parasut = { request: vi.fn(async () => Promise.reject(new Error('boom'))) } as unknown as ParasutRequester;

@@ -168,7 +168,12 @@ describe('createDraftInvoices', () => {
 		const posts: unknown[] = [];
 		const productPosts: unknown[] = [];
 		const request = vi.fn(async (method: string, path: string, o: { query?: Record<string, string>; body?: unknown }) => {
-			if (method === 'GET' && path === '/sales_invoices') return { data: opts.invoicesByContact?.[o.query!['filter[contact_id]']] ?? [] };
+			if (method === 'GET' && path === '/sales_invoices') {
+				const data = Object.entries(opts.invoicesByContact ?? {}).flatMap(([contact, list]) =>
+					(list as Array<{ relationships?: Record<string, unknown> }>).map((i) => ({ ...i, relationships: { ...i.relationships, contact: { data: { id: contact, type: 'contacts' } } } })),
+				);
+				return { data, meta: { total_pages: 1 } };
+			}
 			if (method === 'GET' && path === '/products') {
 				const code = o.query!['filter[code]'];
 				const id = opts.products?.[code];

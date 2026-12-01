@@ -94,7 +94,7 @@ describe('fatura durumu ve oluşturma: işaretli ve onay bekleyen siparişler', 
 		await kv.put('review:3', JSON.stringify({ orderId: '3', candidates: [] }));
 		const request = vi.fn(async (method: string, path: string) => {
 			if (method === 'GET' && path === '/sales_invoices') {
-				return { data: [{ id: 'm1', attributes: { item_type: 'invoice', net_total: '250.0', issue_date: '2026-11-19', order_no: null } }] };
+				return { data: [{ id: 'm1', attributes: { item_type: 'invoice', net_total: '250.0', issue_date: '2026-11-19', order_no: null }, relationships: { contact: { data: { id: 'C1', type: 'contacts' } } } }] };
 			}
 			throw new Error(`beklenmeyen ${method} ${path}`);
 		});
