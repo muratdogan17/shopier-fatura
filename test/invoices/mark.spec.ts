@@ -137,6 +137,17 @@ describe('panel görünümü', async () => {
 		expect(html).toContain('href="/admin/contacts/review"');
 		expect(html).not.toContain('name="order" value="4"');
 	});
+	it('fatura durumu: firma no verilince fatura numarası Paraşüt’teki fatura sayfasına link olur', () => {
+		const rows = [
+			{ orderId: '2', date: '2026-11-18', total: '250.00', contactId: 'C1', state: 'marked' as const, invoice: { id: '77', invoiceNo: 'X1', matchedBy: 'manual' as const, eDocumentType: null } },
+			{ orderId: '4', date: '2026-11-18', total: '250.00', contactId: 'C1', state: 'invoiced_draft' as const, invoice: { id: '78', invoiceNo: null, matchedBy: 'order_no' as const, eDocumentType: null } },
+		];
+		const html = renderInvoicesPage(rows, 'hepsi', undefined, undefined, '737675');
+		expect(html).toContain('href="https://uygulama.parasut.com/737675/satislar/77" target="_blank" rel="noopener"');
+		expect(html).toContain('href="https://uygulama.parasut.com/737675/satislar/78"');
+		expect(html).toMatch(/>X1 · #77 ↗<\/a>/);
+		expect(renderInvoicesPage(rows, 'hepsi', undefined)).not.toContain('uygulama.parasut.com');
+	});
 	it('müşteri onayı: aday başına "bağla", sipariş başına "yeni oluştur"; isim yok', () => {
 		const html = renderContactReviewPage([
 			{ orderId: '9', orderDate: '2026-11-19', total: '250.00', at: 'x', candidates: [{ contactId: '61', email: 'empty', phone: 'same' }, { contactId: '62', email: 'different', phone: 'unknown' }] },

@@ -359,3 +359,37 @@ describe('renderDraftInvoicesPage', () => {
 		expect(page).not.toContain('Ayşe');
 	});
 });
+
+describe('Paraşüt fatura linki', async () => {
+	const { parasutInvoiceUrl, parasutInvoiceLink } = await import('../../src/admin/pages');
+	it('firma no ve fatura ID rakamsa adres üretir; değilse null', () => {
+		expect(parasutInvoiceUrl('737675', '1109325660')).toBe('https://uygulama.parasut.com/737675/satislar/1109325660');
+		expect(parasutInvoiceUrl(' 737675 ', '1')).toBe('https://uygulama.parasut.com/737675/satislar/1');
+		expect(parasutInvoiceUrl(undefined, '1')).toBeNull();
+		expect(parasutInvoiceUrl('', '1')).toBeNull();
+		expect(parasutInvoiceUrl('73a', '1')).toBeNull();
+		expect(parasutInvoiceUrl('737675', '1/../x')).toBeNull();
+	});
+	it('link üretilemezse yalnızca etiket', () => {
+		expect(parasutInvoiceLink(undefined, '1', '#1')).toBe('#1');
+		expect(parasutInvoiceLink('5', '1', '#1')).toContain('href="https://uygulama.parasut.com/5/satislar/1" target="_blank" rel="noopener"');
+	});
+	it('taslak fatura sonuçları: oluşturulan ve zaten var olan faturalar linkli', () => {
+		const page = renderDraftInvoicesPage(
+			{
+				alreadyInvoiced: 0,
+				remaining: 0,
+				outcomes: [
+					{ orderId: '1', date: '2026-11-18', total: '240.00', action: 'created', invoiceId: '501', productsCreated: [], totalMatches: true, parasutTotal: '240.0' },
+					{ orderId: '2', date: '2026-11-18', total: '240.00', action: 'already_exists', invoiceId: '502' },
+				] as never,
+			},
+			true,
+			20,
+			undefined,
+			'737675',
+		);
+		expect(page).toContain('href="https://uygulama.parasut.com/737675/satislar/501"');
+		expect(page).toContain('href="https://uygulama.parasut.com/737675/satislar/502"');
+	});
+});

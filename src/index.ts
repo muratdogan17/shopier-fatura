@@ -11,6 +11,7 @@ import {
 	renderInvoicesPage,
 	renderLoginPage,
 	renderMessagePage,
+	parasutInvoiceLink,
 } from './admin/pages';
 import { esc, LINK } from './admin/ui/components';
 import { orderNames } from './admin/names';
@@ -199,7 +200,7 @@ async function adminInvoices(req: Request, url: URL, env: Env): Promise<Response
 	const counts: Record<string, number> = {};
 	for (const r of rows) counts[r.state] = (counts[r.state] ?? 0) + 1;
 	console.log('admin.invoices', { since: rawSince ?? null, ms: Date.now() - started, shopierMs, parasutRequests: parasut.count(), counts, errors: rows.filter((r) => r.state === 'error').map((r) => ({ orderId: r.orderId, error: r.error })) });
-	return html(renderInvoicesPage(rows, filter, rawSince, orderNames(rawOrders)));
+	return html(renderInvoicesPage(rows, filter, rawSince, orderNames(rawOrders), env.PARASUT_COMPANY_ID));
 }
 
 /**
@@ -242,7 +243,7 @@ async function adminCreateInvoices(req: Request, url: URL, env: Env): Promise<Re
 			...('error' in o ? { error: o.error } : {}),
 		})),
 	});
-	return html(renderDraftInvoicesPage(result, apply, vatRate, orderNames(rawOrders)));
+	return html(renderDraftInvoicesPage(result, apply, vatRate, orderNames(rawOrders), env.PARASUT_COMPANY_ID));
 }
 
 /**
@@ -326,7 +327,7 @@ async function adminMarkInvoice(req: Request, url: URL, env: Env): Promise<Respo
 	console.log('admin.invoices.mark', { orderId, invoiceId: invoiceId.trim(), ...(result.ok ? { ok: true } : { ok: false, reason: result.reason }) });
 	return html(
 		result.ok
-			? renderMessagePage('Faturalı olarak işaretlendi', 'success', `${esc(orderId)} → Paraşüt faturası ${result.invoiceNo ? `${esc(result.invoiceNo)} · ` : ''}#${esc(result.invoiceId)}. ${backToInvoices}`)
+			? renderMessagePage('Faturalı olarak işaretlendi', 'success', `${esc(orderId)} → ${parasutInvoiceLink(env.PARASUT_COMPANY_ID, result.invoiceId, `Paraşüt faturası ${result.invoiceNo ? `${esc(result.invoiceNo)} · ` : ''}#${esc(result.invoiceId)}`)}. ${backToInvoices}`)
 			: renderMessagePage('İşaretlenmedi', 'error', `${esc(result.detail)}. ${backToInvoices}`),
 		result.ok ? 200 : 422,
 	);

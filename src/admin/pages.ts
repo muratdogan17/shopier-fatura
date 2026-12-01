@@ -29,6 +29,23 @@ function personCell(id: string, names: NameMap | undefined): string {
 	return name ? `<span class="block font-medium text-gray-800 dark:text-white/90">${esc(name)}</span><span class="block text-xs text-gray-400">${esc(id)}</span>` : esc(id);
 }
 
+/**
+ * Paraşüt arayüzündeki satış faturası sayfası:
+ * https://uygulama.parasut.com/<firma no>/satislar/<fatura ID>.
+ * Firma no ya da fatura ID rakam değilse null (link yerine düz metin gösterilir).
+ */
+export function parasutInvoiceUrl(companyId: string | undefined, invoiceId: string): string | null {
+	const company = companyId?.trim() ?? '';
+	if (!/^\d+$/.test(company) || !/^\d+$/.test(invoiceId)) return null;
+	return `https://uygulama.parasut.com/${company}/satislar/${invoiceId}`;
+}
+
+/** labelHtml zaten kaçışlı HTML. Link yeni sekmede açılır; URL üretilemezse yalnızca etiket. */
+export function parasutInvoiceLink(companyId: string | undefined, invoiceId: string, labelHtml: string): string {
+	const href = parasutInvoiceUrl(companyId, invoiceId);
+	return href ? `<a class="${LINK}" href="${esc(href)}" target="_blank" rel="noopener" title="Paraşüt'te aç">${labelHtml} ↗</a>` : labelHtml;
+}
+
 /** Buton metinleri için: "Ad Soyad (ID)" ya da yalnızca ID. */
 const personLabel = (id: string, names: NameMap | undefined): string => {
 	const name = names?.get(id);
@@ -209,17 +226,17 @@ const money = (s: string): string => {
 	return Number.isFinite(n) ? new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(n) : esc(s);
 };
 
-function invoiceDetail(r: OrderInvoiceRow): string {
+function invoiceDetail(r: OrderInvoiceRow, companyId: string | undefined): string {
 	if (r.state === 'error') return `<span class="text-red-600 dark:text-red-500">${esc(r.error ?? '')}</span>`;
 	if (r.state === 'ambiguous') return `${r.candidates} olası fatura (aynı müşteri, aynı tutar)`;
 	if (r.state === 'no_contact') return `<a class="${LINK}" href="/admin/backfill?since=${esc(r.date)}">Müşteriyi aktar</a>`;
 	if (r.state === 'contact_review') return `<a class="${LINK}" href="/admin/contacts/review">Müşteri kararı ver</a>`;
 	if (!r.invoice) return '';
-	if (r.invoice.matchedBy === 'manual') return `${r.invoice.invoiceNo ? `${esc(r.invoice.invoiceNo)} · ` : ''}#${esc(r.invoice.id)} <span class="text-gray-400">(elle işaretlendi)</span>`;
-	const no = r.invoice.invoiceNo ? `${esc(r.invoice.invoiceNo)} · ` : '';
+	const ref = parasutInvoiceLink(companyId, r.invoice.id, `${r.invoice.invoiceNo ? `${esc(r.invoice.invoiceNo)} · ` : ''}#${esc(r.invoice.id)}`);
+	if (r.invoice.matchedBy === 'manual') return `${ref} <span class="text-gray-400">(elle işaretlendi)</span>`;
 	const by = r.invoice.matchedBy === 'order_no' ? 'Sipariş No ile' : 'tutar ile';
 	const edoc = r.invoice.eDocumentType ? ` · ${esc(E_DOC[r.invoice.eDocumentType] ?? r.invoice.eDocumentType)}` : '';
-	return `${no}#${esc(r.invoice.id)} <span class="text-gray-400">(${by}${edoc})</span>`;
+	return `${ref} <span class="text-gray-400">(${by}${edoc})</span>`;
 }
 
 const MARKABLE: ReadonlySet<InvoiceState> = new Set(['no_invoice', 'ambiguous', 'no_contact', 'contact_review']);
@@ -234,7 +251,7 @@ function markCell(r: OrderInvoiceRow): string {
 	return `<form method="POST" action="/admin/invoices/mark" class="flex items-center gap-2">${order}<input class="${INPUT} max-w-36" name="invoice" inputmode="numeric" pattern="[0-9]+" required placeholder="Fatura ID" aria-label="${esc(r.orderId)} için Paraşüt fatura ID"><button type="submit" class="${BUTTON_OUTLINE} shrink-0">Faturalı işaretle</button></form>`;
 }
 
-export function renderInvoicesPage(rows: OrderInvoiceRow[], filter: InvoiceFilter, since: string | undefined, names?: NameMap): string {
+export function renderInvoicesPage(rows: OrderInvoiceRow[], filter: InvoiceFilter, since: string | undefined, names?: NameMap, parasutCompanyId?: string): string {
 	const count = (f: InvoiceFilter) => (f === 'hepsi' ? rows.length : rows.filter((r) => INVOICE_STATE[r.state].filter === f).length);
 	const visible = filter === 'hepsi' ? rows : rows.filter((r) => INVOICE_STATE[r.state].filter === filter);
 	const qs = (f: InvoiceFilter) => `/admin/invoices?durum=${f}${since ? `&since=${esc(since)}` : ''}`;
@@ -257,7 +274,7 @@ ${tabs([
 </div>`;
 
 	const tableRows = visible.map((r) => ({
-		cells: [personCell(r.orderId, names), esc(r.date), money(r.total), badge(INVOICE_STATE[r.state].tone, INVOICE_STATE[r.state].label), invoiceDetail(r), r.contactId ? esc(r.contactId) : '—', markCell(r)],
+		cells: [personCell(r.orderId, names), esc(r.date), money(r.total), badge(INVOICE_STATE[r.state].tone, INVOICE_STATE[r.state].label), invoiceDetail(r, parasutCompanyId), r.contactId ? esc(r.contactId) : '—', markCell(r)],
 	}));
 	const emptyText = filter === 'faturasiz' ? 'Faturası olmayan sipariş yok.' : filter === 'resmilesmemis' ? 'Resmileşmemiş fatura yok.' : 'Sipariş yok.';
 
@@ -298,7 +315,7 @@ const SKIP_LABEL: Record<string, string> = {
 
 const num = (n: number, digits = 2) => new Intl.NumberFormat('tr-TR', { minimumFractionDigits: digits, maximumFractionDigits: 6 }).format(n);
 
-function draftDetail(o: DraftOutcome): string {
+function draftDetail(o: DraftOutcome, companyId: string | undefined): string {
 	switch (o.action) {
 		case 'will_create':
 			return `<ul class="space-y-1">${o.lines
@@ -312,7 +329,7 @@ function draftDetail(o: DraftOutcome): string {
 				)
 				.join('')}</ul>`;
 		case 'created':
-			return `Paraşüt fatura #${esc(o.invoiceId)}${o.productsCreated.length ? ` · ${o.productsCreated.length} yeni Paraşüt ürünü (${o.productsCreated.map(esc).join(', ')})` : ''}${
+			return `${parasutInvoiceLink(companyId, o.invoiceId, `Paraşüt fatura #${esc(o.invoiceId)}`)}${o.productsCreated.length ? ` · ${o.productsCreated.length} yeni Paraşüt ürünü (${o.productsCreated.map(esc).join(', ')})` : ''}${
 				o.totalMatches === false
 					? ` · <span class="text-amber-600 dark:text-orange-400">Paraşüt toplamı ${money(o.parasutTotal ?? '')}: sipariş toplamından farklı, kontrol edin</span>`
 					: o.totalMatches === true
@@ -320,7 +337,7 @@ function draftDetail(o: DraftOutcome): string {
 						: ''
 			}`;
 		case 'already_exists':
-			return `Paraşüt fatura #${esc(o.invoiceId)}`;
+			return parasutInvoiceLink(companyId, o.invoiceId, `Paraşüt fatura #${esc(o.invoiceId)}`);
 		case 'skipped':
 			return `${esc(SKIP_LABEL[o.reason] ?? o.reason)}${o.detail && o.reason !== 'has_discount' ? ` · ${esc(o.detail)}` : ''}`;
 		case 'error':
@@ -330,7 +347,7 @@ function draftDetail(o: DraftOutcome): string {
 	}
 }
 
-export function renderDraftInvoicesPage(result: DraftResult, apply: boolean, vatRate: number, names?: NameMap): string {
+export function renderDraftInvoicesPage(result: DraftResult, apply: boolean, vatRate: number, names?: NameMap, parasutCompanyId?: string): string {
 	const { outcomes } = result;
 	const pending = outcomes.filter((o) => o.action === 'will_create' || o.action === 'not_selected');
 	const created = outcomes.filter((o) => o.action === 'created');
@@ -350,7 +367,7 @@ export function renderDraftInvoicesPage(result: DraftResult, apply: boolean, vat
 				`Önce tek bir sipariş için oluşturup Paraşüt'te kontrol edin (ürün eşlemesi ve KDV yuvarlaması bu faturayla teyit edilecek). Eksik Paraşüt ürünleri yalnızca oluşturma sırasında açılır.`,
 			);
 
-	const rows = outcomes.map((o) => ({ cells: [personCell(o.orderId, names), esc(o.date), money(o.total), badge(DRAFT[o.action].tone, DRAFT[o.action].label), draftDetail(o)] }));
+	const rows = outcomes.map((o) => ({ cells: [personCell(o.orderId, names), esc(o.date), money(o.total), badge(DRAFT[o.action].tone, DRAFT[o.action].label), draftDetail(o, parasutCompanyId)] }));
 
 	const forms =
 		pending.length && !hasErrors && first
