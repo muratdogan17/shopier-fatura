@@ -89,7 +89,7 @@ Kaynak: `https://devhub.parasut.com/openapi.json` (API V4 4.1.0) ve `/oauth-rehb
 - "Faturalı işaretle": otomatik eşleşmeyen sipariş (ör. faturası mükerrer/başka müşteri kartında) Paraşüt fatura ID'siyle işaretlenir. `GET /sales_invoices/{id}` ile doğrulanır: var olmalı, `item_type` invoice, `order_no` boş ya da bu sipariş, `net_total` = sipariş toplamı. `order:<id>` kaydına `markedInvoice` + `invoiceId` yazılır; durum "Elle işaretlendi", 1b ve cron atlar, işaretli fatura başka siparişe tutarla eşleştirilmez. İşaret kaldırılabilir.
 - `Referrer-Policy: no-referrer` KULLANMAYIN: form POST'larında tarayıcı Origin'i `null` gönderir.
 - Görünüm TailAdmin Free'den (MIT) uyarlandı: `src/admin/ui/`. Alpine.js yok, sayfalar JS'siz. CSS Tailwind v4 CLI ile `src/admin/ui/styles.generated.ts`'e derlenir (`npm run build:css`; `npm run deploy` otomatik çalıştırır). Sınıf adları kodda tam string olarak geçmeli.
-- Sayfalarda kişisel veri gösterilmez: yalnızca sipariş/contact ID'leri, tarih, tutar ve sonuç.
+- Sayfalarda kişisel veriden yalnızca **ad soyad** gösterilir (karar 2026-12-01; e-posta, telefon, adres, TCKN gösterilmez). Ad soyad sayfa açılırken canlı okunur (siparişler: Shopier listesi, `src/admin/names.ts`; müşteri kartı: zaten yapılan `GET /contacts/{id}`), KV'ye yazılmaz ve iş modüllerinin loglanan sonuçlarına (outcome) girmez: render'a ayrı `NameMap` olarak verilir. ID'ler adın altında küçük yazıyla kalır.
 
 ## Mühendislik kuralları
 - Kişisel veri (ad, telefon, adres, TCKN, e-posta) loglanmaz. Sadece alan isimleri ve ID'ler. Dış servis hata metinleri `redactText` ile maskelenir.

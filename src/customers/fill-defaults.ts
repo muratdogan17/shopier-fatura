@@ -1,3 +1,4 @@
+import { displayName } from '../admin/names';
 import type { ContactDefaults } from './normalize';
 import type { ParasutRequester } from './sync';
 
@@ -88,6 +89,8 @@ export async function fillMissingContactDefaults(
 	defaults: ContactDefaults,
 	parasut: ParasutRequester,
 	params: FillParams,
+	/** Panel için contact ID → ad. Sonuçlara (loglanıyor) girmez, ayrı tutulur. */
+	nameSink?: Map<string, string>,
 ): Promise<FillOutcome[]> {
 	const out: FillOutcome[] = [];
 	for (const contactId of [...new Set(contactIds)].sort()) {
@@ -101,6 +104,8 @@ export async function fillMissingContactDefaults(
 			});
 			const contact = res.data;
 			const attrs = contact.attributes ?? {};
+			const name = displayName(typeof attrs.name === 'string' ? attrs.name : null);
+			if (name) nameSink?.set(contactId, name);
 			const fill = missingDefaults(attrs, defaults);
 			const fields = Object.keys(fill) as FillField[];
 

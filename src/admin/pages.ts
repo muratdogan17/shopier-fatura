@@ -8,6 +8,7 @@ import type { BackfillResult } from './backfill';
 import { MAX_ORDERS_PER_RUN } from './backfill';
 import { alert, badge, BUTTON_OUTLINE, BUTTON_PRIMARY, card, esc, ICON, INPUT, LABEL, LINK, metric, table, tabs, type Tone } from './ui/components';
 import { renderBarePage, renderLayout } from './ui/layout';
+import type { NameMap } from './names';
 import { ADMIN_USERNAME } from '../security';
 
 const dateTime = (ms: number | null): string =>
@@ -18,6 +19,21 @@ const dateTime = (ms: number | null): string =>
 const modeBadge = (dryRun: boolean) => (dryRun ? badge('warning', 'Deneme modu') : badge('success', 'Gerçek çalıştırma'));
 
 /* ---------------------------- Genel durum ---------------------------- */
+
+/**
+ * Kişi hücresi: ad soyad biliniyorsa önde, ID altında küçük gri. Ad yoksa
+ * yalnızca ID. Ad soyad sayfa açılırken canlı gelir (bkz. admin/names.ts).
+ */
+function personCell(id: string, names: NameMap | undefined): string {
+	const name = names?.get(id);
+	return name ? `<span class="block font-medium text-gray-800 dark:text-white/90">${esc(name)}</span><span class="block text-xs text-gray-400">${esc(id)}</span>` : esc(id);
+}
+
+/** Buton metinleri için: "Ad Soyad (ID)" ya da yalnızca ID. */
+const personLabel = (id: string, names: NameMap | undefined): string => {
+	const name = names?.get(id);
+	return name ? `${esc(name)} (${esc(id)})` : esc(id);
+};
 
 export function renderHomePage(status: TokenStatus, processedOrders: number): string {
 	const connection = status.linked
@@ -125,7 +141,7 @@ export function renderBackfillFormPage(defaultSince: string): string {
 	});
 }
 
-export function renderBackfillPage(result: BackfillResult): string {
+export function renderBackfillPage(result: BackfillResult, names?: NameMap): string {
 	const { params } = result;
 	const counts = new Map<ContactOutcome['action'], number>();
 	for (const o of result.outcomes) counts.set(o.action, (counts.get(o.action) ?? 0) + 1);
@@ -147,7 +163,7 @@ ${result.remaining ? `<span aria-hidden="true">·</span>${badge('warning', `Sır
 <div class="flex flex-wrap gap-2">${summary || badge('gray', 'İşlenecek sipariş yok')}</div>`;
 
 	const rows = result.outcomes.map((o) => ({
-		cells: [esc(o.orderId), esc(o.date), badge(ACTION[o.action].tone, ACTION[o.action].label), outcomeDetail(o)],
+		cells: [personCell(o.orderId, names), esc(o.date), badge(ACTION[o.action].tone, ACTION[o.action].label), outcomeDetail(o)],
 	}));
 
 	const applyForm = canApply
@@ -162,7 +178,7 @@ ${result.remaining ? `<span aria-hidden="true">·</span>${badge('warning', `Sır
 		headerExtra: modeBadge(params.dryRun),
 		body: [
 			notice,
-			card('Sonuç', `${stats}${table(['Sipariş', 'Tarih', 'Sonuç', 'Ayrıntı'], rows, 'Bu tarihten itibaren sipariş yok.')}${applyForm}`),
+			card('Sonuç', `${stats}${table(['Müşteri / sipariş', 'Tarih', 'Sonuç', 'Ayrıntı'], rows, 'Bu tarihten itibaren sipariş yok.')}${applyForm}`),
 			card('Yeni deneme', backfillForm(params.since, params.limit)),
 		].join(''),
 	});
@@ -218,7 +234,7 @@ function markCell(r: OrderInvoiceRow): string {
 	return `<form method="POST" action="/admin/invoices/mark" class="flex items-center gap-2">${order}<input class="${INPUT} max-w-36" name="invoice" inputmode="numeric" pattern="[0-9]+" required placeholder="Fatura ID" aria-label="${esc(r.orderId)} için Paraşüt fatura ID"><button type="submit" class="${BUTTON_OUTLINE} shrink-0">Faturalı işaretle</button></form>`;
 }
 
-export function renderInvoicesPage(rows: OrderInvoiceRow[], filter: InvoiceFilter, since: string | undefined): string {
+export function renderInvoicesPage(rows: OrderInvoiceRow[], filter: InvoiceFilter, since: string | undefined, names?: NameMap): string {
 	const count = (f: InvoiceFilter) => (f === 'hepsi' ? rows.length : rows.filter((r) => INVOICE_STATE[r.state].filter === f).length);
 	const visible = filter === 'hepsi' ? rows : rows.filter((r) => INVOICE_STATE[r.state].filter === filter);
 	const qs = (f: InvoiceFilter) => `/admin/invoices?durum=${f}${since ? `&since=${esc(since)}` : ''}`;
@@ -241,7 +257,7 @@ ${tabs([
 </div>`;
 
 	const tableRows = visible.map((r) => ({
-		cells: [esc(r.orderId), esc(r.date), money(r.total), badge(INVOICE_STATE[r.state].tone, INVOICE_STATE[r.state].label), invoiceDetail(r), r.contactId ? esc(r.contactId) : '—', markCell(r)],
+		cells: [personCell(r.orderId, names), esc(r.date), money(r.total), badge(INVOICE_STATE[r.state].tone, INVOICE_STATE[r.state].label), invoiceDetail(r), r.contactId ? esc(r.contactId) : '—', markCell(r)],
 	}));
 	const emptyText = filter === 'faturasiz' ? 'Faturası olmayan sipariş yok.' : filter === 'resmilesmemis' ? 'Resmileşmemiş fatura yok.' : 'Sipariş yok.';
 
@@ -255,7 +271,7 @@ ${tabs([
 	return renderLayout({
 		title: 'Fatura durumu',
 		active: 'invoices',
-		body: [metrics, createCta, card('Ödenmiş Shopier siparişleri', `${filterBar}${table(['Sipariş', 'Tarih', 'Tutar', 'Durum', 'Paraşüt faturası', 'Müşteri', 'İşlem'], tableRows, emptyText)}`, explain)].join(''),
+		body: [metrics, createCta, card('Ödenmiş Shopier siparişleri', `${filterBar}${table(['Müşteri / sipariş', 'Tarih', 'Tutar', 'Durum', 'Paraşüt faturası', 'Paraşüt contact', 'İşlem'], tableRows, emptyText)}`, explain)].join(''),
 	});
 }
 
@@ -314,7 +330,7 @@ function draftDetail(o: DraftOutcome): string {
 	}
 }
 
-export function renderDraftInvoicesPage(result: DraftResult, apply: boolean, vatRate: number): string {
+export function renderDraftInvoicesPage(result: DraftResult, apply: boolean, vatRate: number, names?: NameMap): string {
 	const { outcomes } = result;
 	const pending = outcomes.filter((o) => o.action === 'will_create' || o.action === 'not_selected');
 	const created = outcomes.filter((o) => o.action === 'created');
@@ -334,12 +350,12 @@ export function renderDraftInvoicesPage(result: DraftResult, apply: boolean, vat
 				`Önce tek bir sipariş için oluşturup Paraşüt'te kontrol edin (ürün eşlemesi ve KDV yuvarlaması bu faturayla teyit edilecek). Eksik Paraşüt ürünleri yalnızca oluşturma sırasında açılır.`,
 			);
 
-	const rows = outcomes.map((o) => ({ cells: [esc(o.orderId), esc(o.date), money(o.total), badge(DRAFT[o.action].tone, DRAFT[o.action].label), draftDetail(o)] }));
+	const rows = outcomes.map((o) => ({ cells: [personCell(o.orderId, names), esc(o.date), money(o.total), badge(DRAFT[o.action].tone, DRAFT[o.action].label), draftDetail(o)] }));
 
 	const forms =
 		pending.length && !hasErrors && first
 			? `<div class="flex flex-wrap gap-3">
-<form method="POST" action="/admin/invoices/create"><input type="hidden" name="only" value="${esc(first)}"><button type="submit" class="${BUTTON_OUTLINE}">Önce yalnızca ${esc(first)} için oluştur</button></form>
+<form method="POST" action="/admin/invoices/create"><input type="hidden" name="only" value="${esc(first)}"><button type="submit" class="${BUTTON_OUTLINE}">Önce yalnızca ${personLabel(first, names)} için oluştur</button></form>
 <form method="POST" action="/admin/invoices/create"><button type="submit" class="${BUTTON_PRIMARY}">Kalan ${pending.length} sipariş için taslak oluştur</button></form>
 </div>`
 			: hasErrors
@@ -354,7 +370,7 @@ export function renderDraftInvoicesPage(result: DraftResult, apply: boolean, vat
 		headerExtra: modeBadge(!apply),
 		body: [
 			notice,
-			card('Siparişler', `${table(['Sipariş', 'Tarih', 'Tutar', 'Sonuç', 'Ayrıntı'], rows, 'Faturası olmayan sipariş yok.')}${forms}`, info),
+			card('Siparişler', `${table(['Müşteri / sipariş', 'Tarih', 'Tutar', 'Sonuç', 'Ayrıntı'], rows, 'Faturası olmayan sipariş yok.')}${forms}`, info),
 			`<p class="text-sm"><a class="${LINK}" href="/admin/invoices">← Fatura durumuna dön</a></p>`,
 		].join(''),
 	});
@@ -373,7 +389,7 @@ const FILL: Record<FillOutcome['action'], { label: string; tone: Tone }> = {
 
 const FIELD_LABEL: Record<FillField, string> = { tax_number: 'TCKN/VKN', city: 'İl', district: 'İlçe' };
 
-export function renderContactDefaultsPage(outcomes: FillOutcome[], apply: boolean, defaults: ContactDefaults): string {
+export function renderContactDefaultsPage(outcomes: FillOutcome[], apply: boolean, defaults: ContactDefaults, names?: NameMap): string {
 	const rows = outcomes.map((o) => {
 		const fields = 'fields' in o ? o.fields.map((f) => FIELD_LABEL[f]).join(', ') : '';
 		const detail =
@@ -382,7 +398,7 @@ export function renderContactDefaultsPage(outcomes: FillOutcome[], apply: boolea
 				: o.action === 'skip_has_relationships'
 					? `${esc(o.detail)} · eksik: ${esc(fields)}`
 					: esc(fields);
-		return { cells: [esc(o.contactId), badge(FILL[o.action].tone, FILL[o.action].label), detail] };
+		return { cells: [personCell(o.contactId, names), badge(FILL[o.action].tone, FILL[o.action].label), detail] };
 	});
 	const pending = outcomes.filter((o) => o.action === 'will_update' || o.action === 'not_selected');
 	const hasErrors = outcomes.some((o) => o.action === 'error');
@@ -396,7 +412,7 @@ export function renderContactDefaultsPage(outcomes: FillOutcome[], apply: boolea
 	const forms =
 		pending.length && !hasErrors && first
 			? `<div class="flex flex-wrap gap-3">
-<form method="POST" action="/admin/contacts/defaults"><input type="hidden" name="only" value="${esc(first)}"><button type="submit" class="${BUTTON_OUTLINE}">Önce yalnızca ${esc(first)} numaralı müşteriyi güncelle</button></form>
+<form method="POST" action="/admin/contacts/defaults"><input type="hidden" name="only" value="${esc(first)}"><button type="submit" class="${BUTTON_OUTLINE}">Önce yalnızca şu müşteriyi güncelle: ${personLabel(first, names)}</button></form>
 <form method="POST" action="/admin/contacts/defaults"><button type="submit" class="${BUTTON_PRIMARY}">Kalan ${pending.length} müşterinin hepsini güncelle</button></form>
 </div>`
 			: hasErrors
@@ -409,7 +425,7 @@ export function renderContactDefaultsPage(outcomes: FillOutcome[], apply: boolea
 		title: 'Eksik müşteri bilgileri',
 		active: 'contact-defaults',
 		headerExtra: modeBadge(!apply),
-		body: [notice, card('Siparişlere bağlı müşteriler', `${table(['Paraşüt contact', 'Sonuç', 'Alanlar'], rows, 'Henüz işlenmiş sipariş yok.')}${forms}`, rules)].join(''),
+		body: [notice, card('Siparişlere bağlı müşteriler', `${table(['Müşteri / Paraşüt contact', 'Sonuç', 'Alanlar'], rows, 'Henüz işlenmiş sipariş yok.')}${forms}`, rules)].join(''),
 	});
 }
 
@@ -433,10 +449,10 @@ function candidateCell(r: ContactReview): string {
 	return `<ul>${items}</ul>`;
 }
 
-export function renderContactReviewPage(reviews: ContactReview[], flash?: { tone: 'success' | 'error'; title: string; body: string }): string {
+export function renderContactReviewPage(reviews: ContactReview[], flash?: { tone: 'success' | 'error'; title: string; body: string }, names?: NameMap): string {
 	const rows = reviews.map((r) => ({
 		cells: [
-			esc(r.orderId),
+			personCell(r.orderId, names),
 			esc(r.orderDate),
 			money(r.total),
 			candidateCell(r),
@@ -447,7 +463,7 @@ export function renderContactReviewPage(reviews: ContactReview[], flash?: { tone
 	return renderLayout({
 		title: 'Müşteri onayı',
 		active: 'contact-review',
-		body: [flash ? alert(flash.tone, flash.title, flash.body) : '', card('Karar bekleyen siparişler', table(['Sipariş', 'Tarih', 'Tutar', 'Ad soyadı tutan müşteriler', ''], rows, 'Karar bekleyen sipariş yok. Müşteri aktarımının deneme sonucunda "Müşteri onayı istenecek" görünen siparişler, aktarım uygulandıktan (ya da günlük cron çalıştıktan) sonra burada listelenir.'), explain)].join(''),
+		body: [flash ? alert(flash.tone, flash.title, flash.body) : '', card('Karar bekleyen siparişler', table(['Müşteri / sipariş', 'Tarih', 'Tutar', 'Aynı ad soyadlı Paraşüt müşterileri', ''], rows, 'Karar bekleyen sipariş yok. Müşteri aktarımının deneme sonucunda "Müşteri onayı istenecek" görünen siparişler, aktarım uygulandıktan (ya da günlük cron çalıştıktan) sonra burada listelenir.'), explain)].join(''),
 	});
 }
 

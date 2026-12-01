@@ -66,6 +66,14 @@ describe('fillMissingContactDefaults', () => {
 		expect(new URL(http.calls[0].url).searchParams.get('include')).toBe('category,contact_people');
 	});
 
+	it('ad yalnızca ayrı haritaya yazılır, sonuçlara (loglanan) girmez', async () => {
+		const { parasut } = setup(contact('1', { ...fullAttrs, name: '  Ayşe   Örnek ' }));
+		const names = new Map<string, string>();
+		const out = await fillMissingContactDefaults(['1'], DEFAULTS, parasut, { apply: false }, names);
+		expect(names.get('1')).toBe('Ayşe Örnek');
+		expect(JSON.stringify(out)).not.toContain('Ayşe');
+	});
+
 	it('gerçek: tüm yazılabilir alanları koruyarak yalnızca eksikleri doldurur', async () => {
 		const { http, parasut } = setup(contact('1', fullAttrs), json({ data: { id: '1' } }));
 		const out = await fillMissingContactDefaults(['1'], DEFAULTS, parasut, { apply: true });

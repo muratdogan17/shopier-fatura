@@ -16,7 +16,7 @@ Shopier siparişlerinden **Paraşüt**'te müşteri ve **taslak satış faturas�
 ## Güvenlik ve gizlilik
 
 - Resmileştirme uçları (`e_archives`, `e_invoices`, `e_smms`) kodda bir **izin listesiyle** kapalıdır; Worker yalnızca listedeki Paraşüt uçlarını çağırabilir.
-- Kişisel veri (ad, e-posta, telefon, adres, TCKN) loglanmaz ve panelde gösterilmez.
+- Kişisel veri (ad, e-posta, telefon, adres, TCKN) loglanmaz. Panelde yalnızca müşterinin ad soyadı gösterilir (canlı okunur, saklanmaz).
 - Idempotency: her sipariş için KV kaydı + Paraşüt'ün `external_reference_key` alanı. Aynı siparişe ikinci fatura açılmaz.
 - Paraşüt token'ları tek bir Durable Object'te tutulur (rotasyonlu refresh token için tek yazıcı).
 - Tüm gizli değerler `wrangler secret` ile tanımlanır; repoda secret yoktur.

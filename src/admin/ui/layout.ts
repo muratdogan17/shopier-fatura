@@ -79,7 +79,7 @@ export function renderLayout({ title, active, body, headerExtra = '' }: LayoutOp
 <h3 class="mb-4 text-xs leading-5 text-gray-400 uppercase">Menü</h3>
 <ul class="mb-6 flex flex-col gap-1">${sidebarNav(active)}</ul>
 </nav>
-<p class="pb-5 text-xs text-gray-400">Yalnızca yönetici. Kişisel veri gösterilmez.</p>
+<p class="pb-5 text-xs text-gray-400">Yalnızca yönetici. Müşterilerin yalnızca ad soyadı gösterilir.</p>
 </aside>
 <div class="relative flex flex-1 flex-col overflow-x-hidden overflow-y-auto">
 <header class="sticky top-0 z-99 flex w-full shrink-0 flex-col border-b border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900">

@@ -13,6 +13,7 @@ import {
 	renderMessagePage,
 } from './admin/pages';
 import { esc, LINK } from './admin/ui/components';
+import { orderNames } from './admin/names';
 import { fillMissingContactDefaults } from './customers/fill-defaults';
 import { decideReview, listPendingReviews, type ReviewDecision } from './customers/review';
 import { markOrderInvoiced, unmarkOrderInvoiced } from './invoices/mark';
@@ -176,15 +177,12 @@ async function adminInvoices(req: Request, url: URL, env: Env): Promise<Response
 	}
 	if (!(await getTokenStore(env).status()).linked) return notLinkedPage();
 
-	const shopier = new ShopierClient({ pat: env.SHOPIER_PAT });
-	const rows = await buildInvoiceReport(
-		{ listOrders: () => shopier.listAllOrders(), kv: env.TOKENS, parasut: createParasutClient(env) },
-		rawSince,
-	);
+	const rawOrders = await new ShopierClient({ pat: env.SHOPIER_PAT }).listAllOrders();
+	const rows = await buildInvoiceReport({ listOrders: async () => rawOrders, kv: env.TOKENS, parasut: createParasutClient(env) }, rawSince);
 	const counts: Record<string, number> = {};
 	for (const r of rows) counts[r.state] = (counts[r.state] ?? 0) + 1;
 	console.log('admin.invoices', { since: rawSince ?? null, counts, errors: rows.filter((r) => r.state === 'error').map((r) => ({ orderId: r.orderId, error: r.error })) });
-	return html(renderInvoicesPage(rows, filter, rawSince));
+	return html(renderInvoicesPage(rows, filter, rawSince, orderNames(rawOrders)));
 }
 
 /**
@@ -223,7 +221,7 @@ async function adminCreateInvoices(req: Request, url: URL, env: Env): Promise<Re
 			...('error' in o ? { error: o.error } : {}),
 		})),
 	});
-	return html(renderDraftInvoicesPage(result, apply, vatRate));
+	return html(renderDraftInvoicesPage(result, apply, vatRate, orderNames(rawOrders)));
 }
 
 /**
@@ -245,9 +243,9 @@ async function adminBackfill(req: Request, url: URL, env: Env): Promise<Response
 
 	if (!(await getTokenStore(env).status()).linked) return notLinkedPage();
 
-	const shopier = new ShopierClient({ pat: env.SHOPIER_PAT });
+	const rawOrders = await new ShopierClient({ pat: env.SHOPIER_PAT }).listAllOrders();
 	const result = await runBackfill(params, {
-		listOrders: () => shopier.listAllOrders(),
+		listOrders: async () => rawOrders,
 		kv: env.TOKENS,
 		parasut: createParasutClient(env),
 		contactDefaults: contactDefaultsFromEnv(env),
@@ -259,7 +257,7 @@ async function adminBackfill(req: Request, url: URL, env: Env): Promise<Response
 		remaining: result.remaining,
 		outcomes: result.outcomes.map((o) => ({ orderId: o.orderId, action: o.action, ...('error' in o ? { error: o.error } : {}) })),
 	});
-	return html(renderBackfillPage(result));
+	return html(renderBackfillPage(result, orderNames(rawOrders)));
 }
 
 const backToInvoices = `<a class="${LINK}" href="/admin/invoices">Fatura durumuna dön</a>`;
@@ -315,7 +313,12 @@ async function adminMarkInvoice(req: Request, url: URL, env: Env): Promise<Respo
  */
 async function adminContactReview(req: Request, url: URL, env: Env): Promise<Response> {
 	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse(req);
-	if (req.method === 'GET') return html(renderContactReviewPage(await listPendingReviews(env.TOKENS)));
+	const shopier = new ShopierClient({ pat: env.SHOPIER_PAT });
+	if (req.method === 'GET') {
+		const reviews = await listPendingReviews(env.TOKENS);
+		// Ad soyad için Shopier'e yalnızca bekleyen karar varsa gidilir.
+		return html(renderContactReviewPage(reviews, undefined, reviews.length ? orderNames(await shopier.listAllOrders()) : undefined));
+	}
 
 	if (!sameOrigin(req, url)) return text('Geçersiz köken.', 403);
 	const form = await req.formData();
@@ -329,11 +332,12 @@ async function adminContactReview(req: Request, url: URL, env: Env): Promise<Res
 	else return html(renderMessagePage('Geçersiz karar', 'error', ''), 400);
 	if (!(await getTokenStore(env).status()).linked) return notLinkedPage();
 
-	const shopier = new ShopierClient({ pat: env.SHOPIER_PAT });
+	const rawOrders = await shopier.listAllOrders();
+	const names = orderNames(rawOrders);
 	const result = await decideReview(orderId, decision, {
 		kv: env.TOKENS,
 		parasut: createParasutClient(env),
-		listOrders: () => shopier.listAllOrders(),
+		listOrders: async () => rawOrders,
 		contactDefaults: contactDefaultsFromEnv(env),
 	});
 	console.log('admin.contacts.review', { orderId, decision: decision.kind, ...(result.ok ? { outcome: result.outcome } : { error: result.error }) });
@@ -342,14 +346,15 @@ async function adminContactReview(req: Request, url: URL, env: Env): Promise<Res
 	if (!result.ok) flash = { tone: 'error', title: 'Karar uygulanamadı', body: esc(result.error) };
 	else if (result.outcome.action === 'linked' || result.outcome.action === 'created') {
 		const verb = result.outcome.action === 'linked' ? 'mevcut müşteriye bağlandı' : 'için yeni müşteri oluşturuldu';
+		const who = names.get(orderId);
 		flash = {
 			tone: 'success',
-			title: `${orderId} ${verb}`,
+			title: `${who ? `${who} (${orderId})` : orderId} ${verb}`,
 			body: `contact ${esc(result.outcome.contactId)}. Faturası taslak fatura oluşturma sayfasından ya da yarın sabahki otomatik çalışmada açılır. <a class="${LINK}" href="/admin/invoices/create">Taslak fatura oluştur</a>`,
 		};
 	} else if (result.outcome.action === 'error') flash = { tone: 'error', title: 'Paraşüt hatası', body: esc(result.outcome.error) };
 	else flash = { tone: 'success', title: `${orderId}: ${result.outcome.action}`, body: '' };
-	return html(renderContactReviewPage(await listPendingReviews(env.TOKENS), flash));
+	return html(renderContactReviewPage(await listPendingReviews(env.TOKENS), flash, names));
 }
 
 /** wrangler var'larından müşteri varsayılanları (tek yerden). */
@@ -381,9 +386,11 @@ async function adminContactDefaults(req: Request, url: URL, env: Env): Promise<R
 	if (!(await getTokenStore(env).status()).linked) return notLinkedPage();
 
 	const contactIds = await contactIdsFromOrderRecords(env.TOKENS);
-	const outcomes = await fillMissingContactDefaults(contactIds, defaults, createParasutClient(env), { apply, only });
+	// Ad soyadlar ayrı haritada: outcomes loglanıyor, kişisel veri içermemeli.
+	const names = new Map<string, string>();
+	const outcomes = await fillMissingContactDefaults(contactIds, defaults, createParasutClient(env), { apply, only }, names);
 	console.log('admin.contact_defaults', { apply, only, outcomes });
-	return html(renderContactDefaultsPage(outcomes, apply, defaults));
+	return html(renderContactDefaultsPage(outcomes, apply, defaults, names));
 }
 
 /**
