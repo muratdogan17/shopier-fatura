@@ -93,8 +93,10 @@ function outcomeDetail(o: ContactOutcome): string {
 		case 'skipped':
 			return esc(SKIP_REASON[o.reason] ?? o.reason);
 		case 'needs_review':
-		case 'would_review':
 			return `Ad soyadı tutan ${o.candidates.length} müşteri var (contact ${o.candidates.map(esc).join(', ')}) · <a class="${LINK}" href="/admin/contacts/review">Karar ver</a>`;
+		case 'would_review':
+			// Deneme modu review:<id> yazmaz; karar sayfasında ancak uygulandıktan sonra görünür.
+			return `Ad soyadı tutan ${o.candidates.length} müşteri var (contact ${o.candidates.map(esc).join(', ')}) · uygulayınca beklemeye alınır, karar <b>Müşteri onayı</b> sayfasından verilir`;
 		case 'error':
 			return `<span class="text-red-600 dark:text-red-500">${esc(o.error)}</span>`;
 		default:
@@ -129,7 +131,7 @@ export function renderBackfillPage(result: BackfillResult): string {
 	const summary = [...counts].map(([a, n]) => badge(ACTION[a].tone, `${ACTION[a].label}: ${n}`)).join(' ');
 
 	const hasErrors = result.outcomes.some((o) => o.action === 'error');
-	const canApply = params.dryRun && !hasErrors && result.outcomes.some((o) => o.action === 'would_create' || o.action === 'would_link');
+	const canApply = params.dryRun && !hasErrors && result.outcomes.some((o) => o.action === 'would_create' || o.action === 'would_link' || o.action === 'would_review');
 
 	const notice = params.dryRun
 		? alert('warning', "DENEME — Paraşüt'e hiçbir şey yazılmadı", 'Tabloyu kontrol edin. Doğruysa aşağıdaki butonla gerçek çalıştırmayı başlatın.')
@@ -444,6 +446,6 @@ export function renderContactReviewPage(reviews: ContactReview[], flash?: { tone
 	return renderLayout({
 		title: 'Müşteri onayı',
 		active: 'contact-review',
-		body: [flash ? alert(flash.tone, flash.title, flash.body) : '', card('Karar bekleyen siparişler', table(['Sipariş', 'Tarih', 'Tutar', 'Ad soyadı tutan müşteriler', ''], rows, 'Karar bekleyen sipariş yok.'), explain)].join(''),
+		body: [flash ? alert(flash.tone, flash.title, flash.body) : '', card('Karar bekleyen siparişler', table(['Sipariş', 'Tarih', 'Tutar', 'Ad soyadı tutan müşteriler', ''], rows, 'Karar bekleyen sipariş yok. Müşteri aktarımının deneme sonucunda "Müşteri onayı istenecek" görünen siparişler, aktarım uygulandıktan (ya da günlük cron çalıştıktan) sonra burada listelenir.'), explain)].join(''),
 	});
 }

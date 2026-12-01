@@ -146,3 +146,31 @@ describe('panel görünümü', async () => {
 		expect(html).toContain('e-postası boş · telefonu aynı');
 	});
 });
+
+describe('müşteri aktarımı: ad soyad onayı (deneme)', () => {
+	const result = (outcomes: Array<Record<string, unknown>>) => ({
+		params: { since: '2026-11-01', limit: 25, dryRun: true },
+		matched: outcomes.length,
+		remaining: 0,
+		outcomes,
+	});
+
+	it('deneme satırı karar sayfasına link vermez, uygulayınca beklemeye alınacağını söyler', async () => {
+		const { renderBackfillPage } = await import('../../src/admin/pages');
+		const html = renderBackfillPage(result([{ orderId: '400000001', date: '2026-11-20', action: 'would_review', candidates: ['61'] }]) as never);
+		expect(html).toContain('uygulayınca beklemeye alınır');
+		expect(html).not.toContain('>Karar ver</a>');
+	});
+
+	it('yalnızca onay bekleyecek siparişler varsa da Uygula butonu çıkar', async () => {
+		const { renderBackfillPage } = await import('../../src/admin/pages');
+		const html = renderBackfillPage(result([{ orderId: '400000001', date: '2026-11-20', action: 'would_review', candidates: ['61'] }]) as never);
+		expect(html).toContain('<form method="POST" action="/admin/backfill"');
+	});
+
+	it('gerçek çalıştırmada karar linki var', async () => {
+		const { renderBackfillPage } = await import('../../src/admin/pages');
+		const html = renderBackfillPage({ ...result([{ orderId: '400000001', date: '2026-11-20', action: 'needs_review', candidates: ['61'] }]), params: { since: '2026-11-01', limit: 25, dryRun: false } } as never);
+		expect(html).toContain('href="/admin/contacts/review"');
+	});
+});
