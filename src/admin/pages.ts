@@ -24,27 +24,38 @@ const modeBadge = (dryRun: boolean) => (dryRun ? badge('warning', 'Deneme modu')
  * Kişi hücresi: ad soyad biliniyorsa önde, ID altında küçük gri. Ad yoksa
  * yalnızca ID. Ad soyad sayfa açılırken canlı gelir (bkz. admin/names.ts).
  */
-function personCell(id: string, names: NameMap | undefined): string {
+function personCell(id: string, names: NameMap | undefined, wrapId: (idHtml: string) => string = (h) => h): string {
 	const name = names?.get(id);
-	return name ? `<span class="block font-medium text-gray-800 dark:text-white/90">${esc(name)}</span><span class="block text-xs text-gray-400">${esc(id)}</span>` : esc(id);
+	return name ? `<span class="block font-medium text-gray-800 dark:text-white/90">${esc(name)}</span><span class="block text-xs text-gray-400">${wrapId(esc(id))}</span>` : wrapId(esc(id));
 }
 
 /**
- * Paraşüt arayüzündeki satış faturası sayfası:
- * https://uygulama.parasut.com/<firma no>/satislar/<fatura ID>.
- * Firma no ya da fatura ID rakam değilse null (link yerine düz metin gösterilir).
+ * Paraşüt arayüzündeki kayıt sayfası:
+ * https://uygulama.parasut.com/<firma no>/satislar/<fatura ID> (satış faturası),
+ * https://uygulama.parasut.com/<firma no>/musteriler/<contact ID> (müşteri kartı).
+ * Firma no ya da kayıt ID rakam değilse null (link yerine düz metin gösterilir).
  */
-export function parasutInvoiceUrl(companyId: string | undefined, invoiceId: string): string | null {
+export type ParasutPage = 'satislar' | 'musteriler';
+
+export function parasutUrl(companyId: string | undefined, page: ParasutPage, id: string): string | null {
 	const company = companyId?.trim() ?? '';
-	if (!/^\d+$/.test(company) || !/^\d+$/.test(invoiceId)) return null;
-	return `https://uygulama.parasut.com/${company}/satislar/${invoiceId}`;
+	if (!/^\d+$/.test(company) || !/^\d+$/.test(id)) return null;
+	return `https://uygulama.parasut.com/${company}/${page}/${id}`;
 }
 
+export const parasutInvoiceUrl = (companyId: string | undefined, invoiceId: string) => parasutUrl(companyId, 'satislar', invoiceId);
+
 /** labelHtml zaten kaçışlı HTML. Link yeni sekmede açılır; URL üretilemezse yalnızca etiket. */
-export function parasutInvoiceLink(companyId: string | undefined, invoiceId: string, labelHtml: string): string {
-	const href = parasutInvoiceUrl(companyId, invoiceId);
+function parasutLink(companyId: string | undefined, page: ParasutPage, id: string, labelHtml: string): string {
+	const href = parasutUrl(companyId, page, id);
 	return href ? `<a class="${LINK}" href="${esc(href)}" target="_blank" rel="noopener" title="Paraşüt'te aç">${labelHtml} ↗</a>` : labelHtml;
 }
+
+export const parasutInvoiceLink = (companyId: string | undefined, invoiceId: string, labelHtml: string): string => parasutLink(companyId, 'satislar', invoiceId, labelHtml);
+
+/** Müşteri kartı linki; etiket verilmezse ID. */
+export const parasutContactLink = (companyId: string | undefined, contactId: string, labelHtml: string = esc(contactId)): string =>
+	parasutLink(companyId, 'musteriler', contactId, labelHtml);
 
 /** Buton metinleri için: "Ad Soyad (ID)" ya da yalnızca ID. */
 const personLabel = (id: string, names: NameMap | undefined): string => {
@@ -116,21 +127,22 @@ const SKIP_REASON: Record<string, string> = {
 
 const VIA: Record<string, string> = { kv: 'eşleme kaydı', search: "Paraşüt'te e-posta ile bulundu", run: 'aynı çalıştırmada', review: 'panelde seçildi' };
 
-function outcomeDetail(o: ContactOutcome): string {
+function outcomeDetail(o: ContactOutcome, companyId: string | undefined): string {
+	const contact = (id: string) => parasutContactLink(companyId, id);
 	switch (o.action) {
 		case 'already_done':
 		case 'created':
-			return `contact ${esc(o.contactId)}`;
+			return `contact ${contact(o.contactId)}`;
 		case 'linked':
 		case 'would_link':
-			return `contact ${esc(o.contactId)} · ${esc(VIA[o.via] ?? o.via)}`;
+			return `contact ${contact(o.contactId)} · ${esc(VIA[o.via] ?? o.via)}`;
 		case 'skipped':
 			return esc(SKIP_REASON[o.reason] ?? o.reason);
 		case 'needs_review':
-			return `Ad soyadı tutan ${o.candidates.length} müşteri var (contact ${o.candidates.map(esc).join(', ')}) · <a class="${LINK}" href="/admin/contacts/review">Karar ver</a>`;
+			return `Ad soyadı tutan ${o.candidates.length} müşteri var (contact ${o.candidates.map(contact).join(', ')}) · <a class="${LINK}" href="/admin/contacts/review">Karar ver</a>`;
 		case 'would_review':
 			// Deneme modu review:<id> yazmaz; karar sayfasında ancak uygulandıktan sonra görünür.
-			return `Ad soyadı tutan ${o.candidates.length} müşteri var (contact ${o.candidates.map(esc).join(', ')}) · uygulayınca beklemeye alınır, karar <b>Müşteri onayı</b> sayfasından verilir`;
+			return `Ad soyadı tutan ${o.candidates.length} müşteri var (contact ${o.candidates.map(contact).join(', ')}) · uygulayınca beklemeye alınır, karar <b>Müşteri onayı</b> sayfasından verilir`;
 		case 'error':
 			return `<span class="text-red-600 dark:text-red-500">${esc(o.error)}</span>`;
 		default:
@@ -158,7 +170,7 @@ export function renderBackfillFormPage(defaultSince: string): string {
 	});
 }
 
-export function renderBackfillPage(result: BackfillResult, names?: NameMap): string {
+export function renderBackfillPage(result: BackfillResult, names?: NameMap, parasutCompanyId?: string): string {
 	const { params } = result;
 	const counts = new Map<ContactOutcome['action'], number>();
 	for (const o of result.outcomes) counts.set(o.action, (counts.get(o.action) ?? 0) + 1);
@@ -180,7 +192,7 @@ ${result.remaining ? `<span aria-hidden="true">·</span>${badge('warning', `Sır
 <div class="flex flex-wrap gap-2">${summary || badge('gray', 'İşlenecek sipariş yok')}</div>`;
 
 	const rows = result.outcomes.map((o) => ({
-		cells: [personCell(o.orderId, names), esc(o.date), badge(ACTION[o.action].tone, ACTION[o.action].label), outcomeDetail(o)],
+		cells: [personCell(o.orderId, names), esc(o.date), badge(ACTION[o.action].tone, ACTION[o.action].label), outcomeDetail(o, parasutCompanyId)],
 	}));
 
 	const applyForm = canApply
@@ -274,7 +286,7 @@ ${tabs([
 </div>`;
 
 	const tableRows = visible.map((r) => ({
-		cells: [personCell(r.orderId, names), esc(r.date), money(r.total), badge(INVOICE_STATE[r.state].tone, INVOICE_STATE[r.state].label), invoiceDetail(r, parasutCompanyId), r.contactId ? esc(r.contactId) : '—', markCell(r)],
+		cells: [personCell(r.orderId, names), esc(r.date), money(r.total), badge(INVOICE_STATE[r.state].tone, INVOICE_STATE[r.state].label), invoiceDetail(r, parasutCompanyId), r.contactId ? parasutContactLink(parasutCompanyId, r.contactId) : '—', markCell(r)],
 	}));
 	const emptyText = filter === 'faturasiz' ? 'Faturası olmayan sipariş yok.' : filter === 'resmilesmemis' ? 'Resmileşmemiş fatura yok.' : 'Sipariş yok.';
 
@@ -413,6 +425,7 @@ export function renderContactDefaultsPage(
 	names?: NameMap,
 	/** Önceden tam bulunduğu için bu açılışta Paraşüt'e sorulmayan müşteri sayısı. */
 	knownComplete = 0,
+	parasutCompanyId?: string,
 ): string {
 	const rows = outcomes.map((o) => {
 		const fields = 'fields' in o ? o.fields.map((f) => FIELD_LABEL[f]).join(', ') : '';
@@ -422,7 +435,7 @@ export function renderContactDefaultsPage(
 				: o.action === 'skip_has_relationships'
 					? `${esc(o.detail)} · eksik: ${esc(fields)}`
 					: esc(fields);
-		return { cells: [personCell(o.contactId, names), badge(FILL[o.action].tone, FILL[o.action].label), detail] };
+		return { cells: [personCell(o.contactId, names, (h) => parasutContactLink(parasutCompanyId, o.contactId, h)), badge(FILL[o.action].tone, FILL[o.action].label), detail] };
 	});
 	const pending = outcomes.filter((o) => o.action === 'will_update' || o.action === 'not_selected');
 	const hasErrors = outcomes.some((o) => o.action === 'error');
@@ -473,27 +486,32 @@ const PHONE_SIGNAL: Record<NameCandidate['phone'], string> = {
 	unknown: 'siparişte telefon yok',
 };
 
-function candidateCell(r: ContactReview): string {
+function candidateCell(r: ContactReview, companyId: string | undefined): string {
 	const order = `<input type="hidden" name="order" value="${esc(r.orderId)}">`;
 	const items = r.candidates
 		.map(
-			(c) => `<li class="flex flex-wrap items-center gap-3 py-1.5"><span>contact <b>${esc(c.contactId)}</b> <span class="text-gray-400">· ${esc(EMAIL_SIGNAL[c.email])} · ${esc(PHONE_SIGNAL[c.phone])}</span></span><form method="POST" action="/admin/contacts/review">${order}<input type="hidden" name="decision" value="link"><input type="hidden" name="contact" value="${esc(c.contactId)}"><button type="submit" class="${BUTTON_OUTLINE}">Bu müşteriye bağla</button></form></li>`,
+			(c) => `<li class="flex flex-wrap items-center gap-3 py-1.5"><span>contact <b>${parasutContactLink(companyId, c.contactId)}</b> <span class="text-gray-400">· ${esc(EMAIL_SIGNAL[c.email])} · ${esc(PHONE_SIGNAL[c.phone])}</span></span><form method="POST" action="/admin/contacts/review">${order}<input type="hidden" name="decision" value="link"><input type="hidden" name="contact" value="${esc(c.contactId)}"><button type="submit" class="${BUTTON_OUTLINE}">Bu müşteriye bağla</button></form></li>`,
 		)
 		.join('');
 	return `<ul>${items}</ul>`;
 }
 
-export function renderContactReviewPage(reviews: ContactReview[], flash?: { tone: 'success' | 'error'; title: string; body: string }, names?: NameMap): string {
+export function renderContactReviewPage(
+	reviews: ContactReview[],
+	flash?: { tone: 'success' | 'error'; title: string; body: string },
+	names?: NameMap,
+	parasutCompanyId?: string,
+): string {
 	const rows = reviews.map((r) => ({
 		cells: [
 			personCell(r.orderId, names),
 			esc(r.orderDate),
 			money(r.total),
-			candidateCell(r),
+			candidateCell(r, parasutCompanyId),
 			`<form method="POST" action="/admin/contacts/review"><input type="hidden" name="order" value="${esc(r.orderId)}"><input type="hidden" name="decision" value="create"><button type="submit" class="${BUTTON_PRIMARY}">Yeni müşteri oluştur</button></form>`,
 		],
 	}));
-	const explain = `Bu siparişlerin e-postası Paraşüt'te yok ama <b>ad soyadı tam tutan</b> müşteri var. Mükerrer kayıt ya da adaşı yanlış kişiye bağlamamak için müşteri oluşturulmadı; bu siparişlere karar verilene kadar fatura da açılmaz (günlük cron dahil). Contact ID'leri Paraşüt'te açıp kontrol edin. <b>Bu müşteriye bağla</b> derseniz bu e-postanın sonraki siparişleri de o müşteriye gider; mevcut müşteri kartındaki alanlara dokunulmaz.`;
+	const explain = `Bu siparişlerin e-postası Paraşüt'te yok ama <b>ad soyadı tam tutan</b> müşteri var. Mükerrer kayıt ya da adaşı yanlış kişiye bağlamamak için müşteri oluşturulmadı; bu siparişlere karar verilene kadar fatura da açılmaz (günlük cron dahil). Contact ID'lerine tıklayıp müşteri kartını Paraşüt'te açarak kontrol edin. <b>Bu müşteriye bağla</b> derseniz bu e-postanın sonraki siparişleri de o müşteriye gider; mevcut müşteri kartındaki alanlara dokunulmaz.`;
 	return renderLayout({
 		title: 'Müşteri onayı',
 		active: 'contact-review',

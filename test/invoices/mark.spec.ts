@@ -185,3 +185,60 @@ describe('müşteri aktarımı: ad soyad onayı (deneme)', () => {
 		expect(html).toContain('href="/admin/contacts/review"');
 	});
 });
+
+describe('Paraşüt müşteri kartı linki', async () => {
+	const pages = await import('../../src/admin/pages');
+	const C = '737675';
+	const card = (id: string) => `href="https://uygulama.parasut.com/${C}/musteriler/${id}" target="_blank" rel="noopener"`;
+
+	it('adres kalıbı; rakam değilse link yok', () => {
+		expect(pages.parasutUrl(C, 'musteriler', '1025284671')).toBe('https://uygulama.parasut.com/737675/musteriler/1025284671');
+		expect(pages.parasutContactLink(C, 'C1')).toBe('C1');
+		expect(pages.parasutContactLink(undefined, '61')).toBe('61');
+	});
+
+	it('müşteri onayı: aday contact ID’leri kartına linkli', () => {
+		const html = pages.renderContactReviewPage(
+			[{ orderId: '9', orderDate: '2026-11-19', total: '250.00', at: 'x', candidates: [{ contactId: '61', email: 'empty', phone: 'same' }] }],
+			undefined,
+			undefined,
+			C,
+		);
+		expect(html).toContain(card('61'));
+	});
+
+	it('fatura durumu: Paraşüt contact sütunu linkli', () => {
+		const html = pages.renderInvoicesPage([{ orderId: '1', date: '2026-11-18', total: '250.00', contactId: '62', state: 'no_invoice' }], 'hepsi', undefined, undefined, C);
+		expect(html).toContain(card('62'));
+	});
+
+	it('eksik müşteri bilgileri: ad altındaki ID linkli, ad düz metin', () => {
+		const html = pages.renderContactDefaultsPage(
+			[{ contactId: '63', action: 'skip_complete' }] as never,
+			false,
+			{ taxNumber: '11111111111', city: 'İstanbul', district: 'Beyoğlu' } as never,
+			new Map([['63', 'Ayşe Deneme']]),
+			0,
+			C,
+		);
+		expect(html).toContain(`${card('63')} title="Paraşüt'te aç">63 ↗</a>`);
+		expect(html).toContain('>Ayşe Deneme</span>');
+	});
+
+	it('müşteri aktarımı: sonuç ve aday contact ID’leri linkli', () => {
+		const html = pages.renderBackfillPage(
+			{
+				params: { since: '2026-11-01', limit: 25, dryRun: false },
+				matched: 2,
+				remaining: 0,
+				outcomes: [
+					{ orderId: '1', date: '2026-11-20', action: 'created', contactId: '64' },
+					{ orderId: '2', date: '2026-11-20', action: 'needs_review', candidates: ['65', '66'] },
+				],
+			} as never,
+			undefined,
+			C,
+		);
+		for (const id of ['64', '65', '66']) expect(html).toContain(card(id));
+	});
+});

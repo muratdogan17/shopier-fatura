@@ -11,6 +11,7 @@ import {
 	renderInvoicesPage,
 	renderLoginPage,
 	renderMessagePage,
+	parasutContactLink,
 	parasutInvoiceLink,
 } from './admin/pages';
 import { esc, LINK } from './admin/ui/components';
@@ -283,7 +284,7 @@ async function adminBackfill(req: Request, url: URL, env: Env): Promise<Response
 		remaining: result.remaining,
 		outcomes: result.outcomes.map((o) => ({ orderId: o.orderId, action: o.action, ...('error' in o ? { error: o.error } : {}) })),
 	});
-	return html(renderBackfillPage(result, orderNames(rawOrders)));
+	return html(renderBackfillPage(result, orderNames(rawOrders), env.PARASUT_COMPANY_ID));
 }
 
 const backToInvoices = `<a class="${LINK}" href="/admin/invoices">Fatura durumuna dön</a>`;
@@ -343,7 +344,7 @@ async function adminContactReview(req: Request, url: URL, env: Env): Promise<Res
 	if (req.method === 'GET') {
 		const reviews = await listPendingReviews(env.TOKENS);
 		// Ad soyad için Shopier'e yalnızca bekleyen karar varsa gidilir.
-		return html(renderContactReviewPage(reviews, undefined, reviews.length ? orderNames(await shopier.listAllOrders()) : undefined));
+		return html(renderContactReviewPage(reviews, undefined, reviews.length ? orderNames(await shopier.listAllOrders()) : undefined, env.PARASUT_COMPANY_ID));
 	}
 
 	if (!sameOrigin(req, url)) return text('Geçersiz köken.', 403);
@@ -376,11 +377,11 @@ async function adminContactReview(req: Request, url: URL, env: Env): Promise<Res
 		flash = {
 			tone: 'success',
 			title: `${who ? `${who} (${orderId})` : orderId} ${verb}`,
-			body: `contact ${esc(result.outcome.contactId)}. Faturası taslak fatura oluşturma sayfasından ya da yarın sabahki otomatik çalışmada açılır. <a class="${LINK}" href="/admin/invoices/create">Taslak fatura oluştur</a>`,
+			body: `contact ${parasutContactLink(env.PARASUT_COMPANY_ID, result.outcome.contactId)}. Faturası taslak fatura oluşturma sayfasından ya da yarın sabahki otomatik çalışmada açılır. <a class="${LINK}" href="/admin/invoices/create">Taslak fatura oluştur</a>`,
 		};
 	} else if (result.outcome.action === 'error') flash = { tone: 'error', title: 'Paraşüt hatası', body: esc(result.outcome.error) };
 	else flash = { tone: 'success', title: `${orderId}: ${result.outcome.action}`, body: '' };
-	return html(renderContactReviewPage(await listPendingReviews(env.TOKENS), flash, names));
+	return html(renderContactReviewPage(await listPendingReviews(env.TOKENS), flash, names, env.PARASUT_COMPANY_ID));
 }
 
 /** wrangler var'larından müşteri varsayılanları (tek yerden). */
@@ -424,7 +425,7 @@ async function adminContactDefaults(req: Request, url: URL, env: Env): Promise<R
 	const outcomes = await fillMissingContactDefaults(contactIds, defaults, parasut, { apply, only }, names);
 	const remembered = await rememberCompleteContacts(env.TOKENS, known, outcomes);
 	console.log('admin.contact_defaults', { apply, only, recheckAll, skippedKnown, remembered, ms: Date.now() - started, parasutRequests: parasut.count(), outcomes });
-	return html(renderContactDefaultsPage(outcomes, apply, defaults, names, skippedKnown));
+	return html(renderContactDefaultsPage(outcomes, apply, defaults, names, skippedKnown, env.PARASUT_COMPANY_ID));
 }
 
 /**
