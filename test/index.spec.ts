@@ -174,6 +174,8 @@ describe('/admin/invoices', () => {
 	});
 	it('geçersiz since 400', async () => {
 		expect((await exports.default.fetch(`${BASE}/admin/invoices?since=dun`, { headers: ADMIN })).status).toBe(400);
+		expect((await exports.default.fetch(`${BASE}/admin/invoices?since=2999-01-01`, { headers: ADMIN })).status).toBe(400);
+		expect((await exports.default.fetch(`${BASE}/admin/invoices/create?since=2999-01-01`, { headers: ADMIN })).status).toBe(400);
 	});
 });
 
@@ -267,12 +269,14 @@ describe('/admin/invoices/mark', () => {
 	it.each([
 		['geçersiz sipariş', 'order=..%2Fx&invoice=2'],
 		['geçersiz fatura ID', 'order=1&invoice=2%2Fe_archives'],
-		['fatura ID yok', 'order=1'],
+		['fatura ID yok', 'order=1&date=2026-11-18'],
+		['sipariş tarihi yok', 'order=1&invoice=2'],
+		['geçersiz sipariş tarihi', 'order=1&invoice=2&date=2026-02-30'],
 	])('%s → 400', async (_n, body) => {
 		expect((await post({ ...ADMIN, Origin: BASE }, body)).status).toBe(400);
 	});
 	it('Paraşüt bağlı değilken 409', async () => {
-		expect((await post({ ...ADMIN, Origin: BASE }, 'order=1&invoice=2')).status).toBe(409);
+		expect((await post({ ...ADMIN, Origin: BASE }, 'order=1&invoice=2&date=2026-11-18')).status).toBe(409);
 	});
 	it('işaret yoksa kaldırma uyarı verir', async () => {
 		const res = await post({ ...ADMIN, Origin: BASE }, 'order=1&unmark=1');

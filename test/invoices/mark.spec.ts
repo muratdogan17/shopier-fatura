@@ -242,3 +242,45 @@ describe('Paraşüt müşteri kartı linki', async () => {
 		for (const id of ['64', '65', '66']) expect(html).toContain(card(id));
 	});
 });
+
+describe('tarih aralığı seçici', async () => {
+	const pages = await import('../../src/admin/pages');
+	const { rangeView } = await import('../../src/dates');
+	const NOW = new Date('2026-12-02T09:00:00Z');
+	const row = { orderId: '1', date: '2026-11-28', total: '250.00', contactId: 'C1', state: 'no_invoice' as const };
+
+	it('fatura durumu: hazır aralıklar, seçili olan işaretli, durum filtresi korunur; taslak linki tarihi taşır', () => {
+		const html = pages.renderInvoicesPage([row], 'faturasiz', '2026-11-18', undefined, undefined, rangeView('2026-11-18', NOW));
+		for (const label of ['Son 7 gün', 'Son 2 hafta', 'Son 1 ay', 'Son 2 ay']) expect(html).toContain(`>${label}</a>`);
+		expect(html).toContain('href="/admin/invoices?durum=faturasiz&#38;since=2026-11-18" class="inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition bg-gray-100');
+		expect(html).toContain('href="/admin/invoices/create?since=2026-11-18"');
+		expect(html).toContain('name="date" value="2026-11-28"');
+		expect(html).not.toContain('Sipariş listesi eksik');
+	});
+
+	it('liste sayfa sınırına takıldıysa uyarı', () => {
+		const html = pages.renderInvoicesPage([row], 'hepsi', '2025-01-01', undefined, undefined, rangeView('2025-01-01', NOW, true));
+		expect(html).toContain('Sipariş listesi eksik');
+		expect(html).toContain('1000');
+	});
+
+	it('taslak fatura: oluşturma formları başlangıç tarihini taşır', () => {
+		const html = pages.renderDraftInvoicesPage(
+			{ alreadyInvoiced: 0, remaining: 0, outcomes: [{ orderId: '1', date: '2026-11-28', total: '250.00', action: 'will_create', lines: [] }] } as never,
+			false,
+			20,
+			undefined,
+			undefined,
+			rangeView('2026-11-02', NOW),
+		);
+		expect(html.match(/<input type="hidden" name="since" value="2026-11-02">/g)).toHaveLength(2);
+		expect(html).toContain('href="/admin/invoices/create?since=2026-11-25"');
+		expect(html).toContain('href="/admin/invoices?since=2026-11-02"');
+	});
+
+	it('müşteri aktarımı: hazır aralıklar deneme çalıştırır, varsayılan son 7 gün', () => {
+		const html = pages.renderBackfillFormPage('2026-11-25', rangeView('2026-11-25', NOW));
+		expect(html).toContain('href="/admin/backfill?since=2026-10-03&#38;limit=15"');
+		expect(html).toContain('value="2026-11-25" required');
+	});
+});

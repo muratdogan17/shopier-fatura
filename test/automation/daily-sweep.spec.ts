@@ -48,7 +48,9 @@ describe('runDailySweep', () => {
 			makeOrder({ id: '4', dateCreated: '2026-11-24T12:00:00+0300' }, email(4)), // işlenecek
 		];
 		const p = fakeParasut();
-		const s = await runDailySweep({ listOrders: async () => orders, kv, parasut: p.parasut, vatRate: 20, contactDefaults: DEFAULTS, now: () => NOW });
+		const asked: string[] = [];
+		const s = await runDailySweep({ listOrders: async (since) => (asked.push(since), orders), kv, parasut: p.parasut, vatRate: 20, contactDefaults: DEFAULTS, now: () => NOW });
+		expect(asked).toEqual(['2026-11-18']);
 
 		expect(s).toMatchObject({ since: '2026-11-18', candidates: 1, deferred: 0 });
 		expect(s.contacts).toEqual([{ orderId: '4', action: 'created' }]);

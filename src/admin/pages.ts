@@ -10,6 +10,8 @@ import { alert, badge, BUTTON_OUTLINE, BUTTON_PRIMARY, card, esc, ICON, INPUT, L
 import { renderBarePage, renderLayout } from './ui/layout';
 import type { NameMap } from './names';
 import { ADMIN_USERNAME } from '../security';
+import type { RangeView } from '../dates';
+import { MAX_ORDER_PAGES, ORDER_PAGE_SIZE } from '../shopier/client';
 
 const dateTime = (ms: number | null): string =>
 	ms === null
@@ -62,6 +64,31 @@ const personLabel = (id: string, names: NameMap | undefined): string => {
 	const name = names?.get(id);
 	return name ? `${esc(name)} (${esc(id)})` : esc(id);
 };
+
+/**
+ * Tarih aralığı seçici: hazır aralıklar (son 7 gün, 2 hafta, 1 ay, 2 ay) ve
+ * başka bir başlangıç tarihi. extra: korunacak diğer sorgu parametreleri.
+ */
+function rangeBar(path: string, range: RangeView, extra: Record<string, string> = {}): string {
+	const href = (since: string) => esc(`${path}?${new URLSearchParams({ ...extra, since })}`);
+	const hidden = Object.entries(extra)
+		.map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`)
+		.join('');
+	return `<div class="flex flex-wrap items-end gap-4">
+${tabs(range.presets.map((p) => ({ href: href(p.since), label: p.label, active: p.since === range.since })))}
+<form method="GET" action="${path}" class="flex items-end gap-2">${hidden}<div><label class="${LABEL}" for="since">Başlangıç tarihi</label><input class="${INPUT}" type="date" id="since" name="since" value="${esc(range.since)}" required></div><button type="submit" class="${BUTTON_OUTLINE}">Uygula</button></form>
+</div>`;
+}
+
+/** Shopier listesi sayfa sınırına takıldıysa uyarı (sıra en yeniden eskiye: eksik olanlar en eskiler). */
+const truncatedNotice = (range: RangeView | undefined): string =>
+	range?.truncated
+		? alert(
+				'warning',
+				'Sipariş listesi eksik',
+				`Bu aralıkta ${MAX_ORDER_PAGES * ORDER_PAGE_SIZE}'den fazla sipariş var; yalnızca en yeni ${MAX_ORDER_PAGES * ORDER_PAGE_SIZE} tanesi okundu. Daha yakın bir başlangıç tarihi seçin.`,
+			)
+		: '';
 
 export function renderHomePage(status: TokenStatus, processedOrders: number): string {
 	const connection = status.linked
@@ -150,27 +177,32 @@ function outcomeDetail(o: ContactOutcome, companyId: string | undefined): string
 	}
 }
 
-function backfillForm(since: string, limit: number): string {
-	return `<form method="GET" action="/admin/backfill" class="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+function backfillForm(since: string, limit: number, range?: RangeView): string {
+	const presets = range
+		? `<div class="mb-4 flex flex-wrap items-center gap-3"><span class="text-sm text-gray-500 dark:text-gray-400">Hızlı deneme:</span>${tabs(
+				range.presets.map((p) => ({ href: esc(`/admin/backfill?${new URLSearchParams({ since: p.since, limit: String(limit) })}`), label: p.label, active: p.since === since })),
+			)}</div>`
+		: '';
+	return `${presets}<form method="GET" action="/admin/backfill" class="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
 <div><label class="${LABEL}" for="since">Başlangıç tarihi</label><input class="${INPUT}" type="date" id="since" name="since" value="${esc(since)}" required></div>
 <div><label class="${LABEL}" for="limit">Bir çalıştırmada en fazla</label><input class="${INPUT}" type="number" id="limit" name="limit" min="1" max="${MAX_ORDERS_PER_RUN}" value="${limit}"></div>
 <button type="submit" class="${BUTTON_OUTLINE}">Deneme çalıştır</button>
 </form>`;
 }
 
-export function renderBackfillFormPage(defaultSince: string): string {
+export function renderBackfillFormPage(defaultSince: string, range?: RangeView): string {
 	return renderLayout({
 		title: 'Müşteri aktarımı',
 		active: 'backfill',
 		body: card(
 			'Shopier siparişlerinden Paraşüt müşterisi',
-			backfillForm(defaultSince, MAX_ORDERS_PER_RUN),
+			backfillForm(defaultSince, MAX_ORDERS_PER_RUN, range),
 			"Seçilen tarihten itibaren ödenmiş siparişlerin müşterileri Paraşüt'te bulunur ya da oluşturulur. Deneme Paraşüt'e hiçbir şey yazmaz.",
 		),
 	});
 }
 
-export function renderBackfillPage(result: BackfillResult, names?: NameMap, parasutCompanyId?: string): string {
+export function renderBackfillPage(result: BackfillResult, names?: NameMap, parasutCompanyId?: string, range?: RangeView): string {
 	const { params } = result;
 	const counts = new Map<ContactOutcome['action'], number>();
 	for (const o of result.outcomes) counts.set(o.action, (counts.get(o.action) ?? 0) + 1);
@@ -207,8 +239,9 @@ ${result.remaining ? `<span aria-hidden="true">·</span>${badge('warning', `Sır
 		headerExtra: modeBadge(params.dryRun),
 		body: [
 			notice,
+			truncatedNotice(range),
 			card('Sonuç', `${stats}${table(['Müşteri / sipariş', 'Tarih', 'Sonuç', 'Ayrıntı'], rows, 'Bu tarihten itibaren sipariş yok.')}${applyForm}`),
-			card('Yeni deneme', backfillForm(params.since, params.limit)),
+			card('Yeni deneme', backfillForm(params.since, params.limit, range)),
 		].join(''),
 	});
 }
@@ -255,7 +288,8 @@ const MARKABLE: ReadonlySet<InvoiceState> = new Set(['no_invoice', 'ambiguous', 
 
 /** Fatura durumu tablosundaki "İşlem" sütunu: faturalı işaretle / işareti kaldır. */
 function markCell(r: OrderInvoiceRow): string {
-	const order = `<input type="hidden" name="order" value="${esc(r.orderId)}">`;
+	// Sipariş tarihi: sunucu Shopier'den yalnızca o günü ister (tarihsiz liste son 60 günle sınırlı).
+	const order = `<input type="hidden" name="order" value="${esc(r.orderId)}"><input type="hidden" name="date" value="${esc(r.date)}">`;
 	if (r.state === 'marked') {
 		return `<form method="POST" action="/admin/invoices/mark">${order}<input type="hidden" name="unmark" value="1"><button type="submit" class="${BUTTON_OUTLINE}">İşareti kaldır</button></form>`;
 	}
@@ -263,7 +297,14 @@ function markCell(r: OrderInvoiceRow): string {
 	return `<form method="POST" action="/admin/invoices/mark" class="flex items-center gap-2">${order}<input class="${INPUT} max-w-36" name="invoice" inputmode="numeric" pattern="[0-9]+" required placeholder="Fatura ID" aria-label="${esc(r.orderId)} için Paraşüt fatura ID"><button type="submit" class="${BUTTON_OUTLINE} shrink-0">Faturalı işaretle</button></form>`;
 }
 
-export function renderInvoicesPage(rows: OrderInvoiceRow[], filter: InvoiceFilter, since: string | undefined, names?: NameMap, parasutCompanyId?: string): string {
+export function renderInvoicesPage(
+	rows: OrderInvoiceRow[],
+	filter: InvoiceFilter,
+	since: string | undefined,
+	names?: NameMap,
+	parasutCompanyId?: string,
+	range?: RangeView,
+): string {
 	const count = (f: InvoiceFilter) => (f === 'hepsi' ? rows.length : rows.filter((r) => INVOICE_STATE[r.state].filter === f).length);
 	const visible = filter === 'hepsi' ? rows : rows.filter((r) => INVOICE_STATE[r.state].filter === filter);
 	const qs = (f: InvoiceFilter) => `/admin/invoices?durum=${f}${since ? `&since=${esc(since)}` : ''}`;
@@ -282,25 +323,25 @@ ${tabs([
 	{ href: qs('resmilesmemis'), label: 'Resmileşmemiş', active: filter === 'resmilesmemis', count: count('resmilesmemis') },
 	{ href: qs('hepsi'), label: 'Hepsi', active: filter === 'hepsi', count: count('hepsi') },
 ])}
-<form method="GET" action="/admin/invoices" class="flex items-end gap-2"><input type="hidden" name="durum" value="${filter}"><div><label class="${LABEL}" for="since">Başlangıç (isteğe bağlı)</label><input class="${INPUT}" type="date" id="since" name="since" value="${esc(since ?? '')}"></div><button type="submit" class="${BUTTON_OUTLINE}">Uygula</button></form>
 </div>`;
+	const rangeRow = range ? rangeBar('/admin/invoices', range, { durum: filter }) : '';
 
 	const tableRows = visible.map((r) => ({
 		cells: [personCell(r.orderId, names), esc(r.date), money(r.total), badge(INVOICE_STATE[r.state].tone, INVOICE_STATE[r.state].label), invoiceDetail(r, parasutCompanyId), r.contactId ? parasutContactLink(parasutCompanyId, r.contactId) : '—', markCell(r)],
 	}));
 	const emptyText = filter === 'faturasiz' ? 'Faturası olmayan sipariş yok.' : filter === 'resmilesmemis' ? 'Resmileşmemiş fatura yok.' : 'Sipariş yok.';
 
-	const explain = `Eşleştirme: önce faturanın <b>Sipariş No</b> alanı Shopier sipariş ID'sine bakılır; yoksa aynı müşteride, sipariş tarihinde ya da sonrasında düzenlenmiş ve <b>genel toplamı sipariş toplamına eşit</b> fatura aranır. Birden fazla aday varsa "Kontrol et" gösterilir. Paraşüt'e yalnızca okuma isteği atılır.<br>Faturası kesilmiş ama burada görünmeyen sipariş için <b>Faturalı işaretle</b>: Paraşüt'teki fatura ID'sini girin (faturanın Paraşüt adresindeki numara). Fatura var olmalı, satış faturası olmalı ve genel toplamı sipariş toplamına eşit olmalı; işaretli sipariş "Elle işaretlendi" sayılır, taslak fatura oluşturma ve günlük cron onu atlar.`;
+	const explain = `${since ? `<b>${esc(since)}</b> ve sonrasındaki ödenmiş Shopier siparişleri. ` : ''}Eşleştirme: önce faturanın <b>Sipariş No</b> alanı Shopier sipariş ID'sine bakılır; yoksa aynı müşteride, sipariş tarihinde ya da sonrasında düzenlenmiş ve <b>genel toplamı sipariş toplamına eşit</b> fatura aranır. Birden fazla aday varsa "Kontrol et" gösterilir. Paraşüt'e yalnızca okuma isteği atılır.<br>Faturası kesilmiş ama burada görünmeyen sipariş için <b>Faturalı işaretle</b>: Paraşüt'teki fatura ID'sini girin (faturanın Paraşüt adresindeki numara). Fatura var olmalı, satış faturası olmalı ve genel toplamı sipariş toplamına eşit olmalı; işaretli sipariş "Elle işaretlendi" sayılır, taslak fatura oluşturma ve günlük cron onu atlar.`;
 
 	const createCta =
 		n('no_invoice') > 0
-			? `<div class="flex flex-wrap items-center gap-3"><a class="${BUTTON_PRIMARY}" href="/admin/invoices/create">Faturası olmayanlar için taslak fatura oluştur</a><span class="text-sm text-gray-500 dark:text-gray-400">Önce önizleme açılır; Paraşüt'e yalnızca onayla yazılır. Resmileştirme yapılmaz.</span></div>`
+			? `<div class="flex flex-wrap items-center gap-3"><a class="${BUTTON_PRIMARY}" href="/admin/invoices/create${since ? `?since=${esc(since)}` : ''}">Faturası olmayanlar için taslak fatura oluştur</a><span class="text-sm text-gray-500 dark:text-gray-400">Önce önizleme açılır; Paraşüt'e yalnızca onayla yazılır. Resmileştirme yapılmaz.</span></div>`
 			: '';
 
 	return renderLayout({
 		title: 'Fatura durumu',
 		active: 'invoices',
-		body: [metrics, createCta, card('Ödenmiş Shopier siparişleri', `${filterBar}${table(['Müşteri / sipariş', 'Tarih', 'Tutar', 'Durum', 'Paraşüt faturası', 'Paraşüt contact', 'İşlem'], tableRows, emptyText)}`, explain)].join(''),
+		body: [rangeRow, truncatedNotice(range), metrics, createCta, card('Ödenmiş Shopier siparişleri', `${filterBar}${table(['Müşteri / sipariş', 'Tarih', 'Tutar', 'Durum', 'Paraşüt faturası', 'Paraşüt contact', 'İşlem'], tableRows, emptyText)}`, explain)].join(''),
 	});
 }
 
@@ -359,7 +400,15 @@ function draftDetail(o: DraftOutcome, companyId: string | undefined): string {
 	}
 }
 
-export function renderDraftInvoicesPage(result: DraftResult, apply: boolean, vatRate: number, names?: NameMap, parasutCompanyId?: string): string {
+export function renderDraftInvoicesPage(
+	result: DraftResult,
+	apply: boolean,
+	vatRate: number,
+	names?: NameMap,
+	parasutCompanyId?: string,
+	range?: RangeView,
+): string {
+	const sinceField = range ? `<input type="hidden" name="since" value="${esc(range.since)}">` : '';
 	const { outcomes } = result;
 	const pending = outcomes.filter((o) => o.action === 'will_create' || o.action === 'not_selected');
 	const created = outcomes.filter((o) => o.action === 'created');
@@ -384,23 +433,25 @@ export function renderDraftInvoicesPage(result: DraftResult, apply: boolean, vat
 	const forms =
 		pending.length && !hasErrors && first
 			? `<div class="flex flex-wrap gap-3">
-<form method="POST" action="/admin/invoices/create"><input type="hidden" name="only" value="${esc(first)}"><button type="submit" class="${BUTTON_OUTLINE}">Önce yalnızca ${personLabel(first, names)} için oluştur</button></form>
-<form method="POST" action="/admin/invoices/create"><button type="submit" class="${BUTTON_PRIMARY}">Kalan ${pending.length} sipariş için taslak oluştur</button></form>
+<form method="POST" action="/admin/invoices/create">${sinceField}<input type="hidden" name="only" value="${esc(first)}"><button type="submit" class="${BUTTON_OUTLINE}">Önce yalnızca ${personLabel(first, names)} için oluştur</button></form>
+<form method="POST" action="/admin/invoices/create">${sinceField}<button type="submit" class="${BUTTON_PRIMARY}">Kalan ${pending.length} sipariş için taslak oluştur</button></form>
 </div>`
 			: hasErrors
 				? alert('error', 'Hata varken oluşturma kapalı', 'Hatalı satırları giderip sayfayı yenileyin.')
 				: '';
 
-	const info = `Faturası olmayan ödenmiş siparişler. Satırlar KDV dahil Shopier fiyatından <b>%${num(vatRate, 0)}</b> KDV ile net fiyata çevrilir; kargo ayrı satır. Her satır, kodu <b>SHOPIER-&lt;ürün ID&gt;</b> olan Paraşüt ürününe bağlanır; yoksa Shopier ürün adıyla oluşturulur. Düzenleme tarihi ve Sipariş No siparişten gelir. Zaten faturası olan <b>${result.alreadyInvoiced}</b> sipariş listede yok.${result.remaining ? ` Sırada bekleyen: <b>${result.remaining}</b> (tekrar çalıştırın).` : ''}`;
+	const info = `${range ? `<b>${esc(range.since)}</b> ve sonrasındaki f` : 'F'}aturası olmayan ödenmiş siparişler. Satırlar KDV dahil Shopier fiyatından <b>%${num(vatRate, 0)}</b> KDV ile net fiyata çevrilir; kargo ayrı satır. Her satır, kodu <b>SHOPIER-&lt;ürün ID&gt;</b> olan Paraşüt ürününe bağlanır; yoksa Shopier ürün adıyla oluşturulur. Düzenleme tarihi ve Sipariş No siparişten gelir. Zaten faturası olan <b>${result.alreadyInvoiced}</b> sipariş listede yok.${result.remaining ? ` Sırada bekleyen: <b>${result.remaining}</b> (tekrar çalıştırın).` : ''}`;
 
 	return renderLayout({
 		title: 'Taslak fatura oluşturma',
 		active: 'invoices',
 		headerExtra: modeBadge(!apply),
 		body: [
+			!apply && range ? rangeBar('/admin/invoices/create', range) : '',
+			truncatedNotice(range),
 			notice,
 			card('Siparişler', `${table(['Müşteri / sipariş', 'Tarih', 'Tutar', 'Sonuç', 'Ayrıntı'], rows, 'Faturası olmayan sipariş yok.')}${forms}`, info),
-			`<p class="text-sm"><a class="${LINK}" href="/admin/invoices">← Fatura durumuna dön</a></p>`,
+			`<p class="text-sm"><a class="${LINK}" href="/admin/invoices${range ? `?since=${esc(range.since)}` : ''}">← Fatura durumuna dön</a></p>`,
 		].join(''),
 	});
 }

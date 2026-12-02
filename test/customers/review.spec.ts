@@ -45,6 +45,16 @@ describe('decideReview', () => {
 		expect(p.request).not.toHaveBeenCalled();
 	});
 
+	it('Shopier’den yalnızca siparişin gününü ister', async () => {
+		const kv = new MemoryKv();
+		await kv.put('review:1', review('1', '2026-11-19'));
+		const days: string[] = [];
+		await decideReview('1', { kind: 'link', contactId: '99' }, { kv, parasut: parasut().parasut, listOrders: async (d) => (days.push(d), orders) });
+		expect(days).toEqual([]); // aday değilse Shopier'e hiç gidilmez
+		await decideReview('1', { kind: 'create' }, { kv, parasut: parasut().parasut, listOrders: async (d) => (days.push(d), []) });
+		expect(days).toEqual(['2026-11-19']);
+	});
+
 	it('bağla: seçilen müşteriye bağlar, POST atmaz', async () => {
 		const kv = new MemoryKv();
 		await kv.put('review:1', review('1', '2026-11-19'));

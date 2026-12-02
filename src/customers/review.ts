@@ -39,7 +39,8 @@ export type DecideResult = { ok: true; outcome: ContactOutcome } | { ok: false; 
 export interface DecideDeps {
 	kv: KvLike;
 	parasut: ParasutRequester;
-	listOrders: () => Promise<unknown[]>;
+	/** Siparişin günü (TR yerel YYYY-MM-DD) verilir; o günün siparişleri istenir. */
+	listOrders: (orderDate: string) => Promise<unknown[]>;
 	contactDefaults?: ContactDefaults;
 	now?: () => Date;
 }
@@ -51,7 +52,7 @@ export async function decideReview(orderId: string, decision: ReviewDecision, de
 		return { ok: false, error: 'Seçilen müşteri bu siparişin adaylarından biri değil.' };
 	}
 
-	const raw = (await deps.listOrders()).find((r) => String((r as { id?: unknown })?.id) === orderId);
+	const raw = (await deps.listOrders(review.orderDate)).find((r) => String((r as { id?: unknown })?.id) === orderId);
 	const parsed = raw ? parseShopierOrder(raw) : null;
 	if (!parsed?.ok) return { ok: false, error: "Sipariş Shopier'de bulunamadı ya da okunamadı." };
 

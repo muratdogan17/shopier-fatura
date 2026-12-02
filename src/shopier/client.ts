@@ -26,6 +26,32 @@ export interface OrdersPage {
 	totalPages: number;
 }
 
+/**
+ * Sipariş listesi tarih aralığı (TR yerel YYYY-MM-DD, iki uç dahil).
+ * Shopier dokümanı (developer.shopier.com, "List all orders"): dateStart/dateEnd
+ * verilmezse yalnızca SON 60 GÜN döner; varsayılan sıra en yeniden eskiye.
+ */
+export interface OrderDateRange {
+	since: string;
+	until?: string;
+}
+
+/** Bir listelemede okunacak en fazla sayfa (Workers Free: istek başına 50 alt istek; Paraşüt'e de pay kalmalı). */
+export const MAX_ORDER_PAGES = 20;
+export const ORDER_PAGE_SIZE = 50;
+
+export interface OrderList {
+	/** Aralıktaki ham siparişler (en yeniden eskiye). */
+	orders: unknown[];
+	/** Sayfa sınırına takıldı: aralığın en eski siparişleri eksik. */
+	truncated: boolean;
+}
+
+const orderDay = (o: unknown): string | null => {
+	const d = (o as { dateCreated?: unknown })?.dateCreated;
+	return typeof d === 'string' && /^\d{4}-\d{2}-\d{2}/.test(d) ? d.slice(0, 10) : null;
+};
+
 /** Yalnızca okuma. PAT'in yazma izni yok, istemci de yazma isteği atmaz. */
 export class ShopierClient {
 	private readonly fetchFn: FetchFn;
@@ -38,9 +64,14 @@ export class ShopierClient {
 		this.maxRetries = opts.maxRetries ?? 2;
 	}
 
-	/** GET /orders (Shopier-Pagination-* header'ları ile sayfalı). */
-	async listOrders(page: number, limit = 50): Promise<OrdersPage> {
-		const url = `${SHOPIER_API_BASE}/orders?${new URLSearchParams({ page: String(page), limit: String(limit) })}`;
+	/** GET /orders (Shopier-Pagination-* header'ları ile sayfalı), en yeniden eskiye. */
+	async listOrders(page: number, limit = ORDER_PAGE_SIZE, range?: OrderDateRange): Promise<OrdersPage> {
+		const query: Record<string, string> = { page: String(page), limit: String(limit), sort: 'dateDesc' };
+		if (range) {
+			query.dateStart = `${range.since}T00:00:00+0300`;
+			if (range.until) query.dateEnd = `${range.until}T23:59:59+0300`;
+		}
+		const url = `${SHOPIER_API_BASE}/orders?${new URLSearchParams(query)}`;
 		const res = await this.get(url);
 		const body = await res.json();
 		if (!Array.isArray(body)) throw new ShopierApiError(res.status);
@@ -58,15 +89,41 @@ export class ShopierClient {
 		return res.json();
 	}
 
-	/** Tüm sayfalar (güvenlik sınırı: 20 sayfa). */
-	async listAllOrders(limit = 50): Promise<unknown[]> {
-		const all: unknown[] = [];
-		for (let page = 1, total = 1; page <= total && page <= 20; page++) {
-			const res = await this.listOrders(page, limit);
-			all.push(...res.orders);
+	/**
+	 * Aralıktaki siparişler, en fazla MAX_ORDER_PAGES sayfa. Shopier'in tarih
+	 * filtresine ek olarak aralık dışı siparişler burada da süzülür; kaç tane
+	 * süzüldüğü loglanır (filtrenin gerçekten uygulandığını teyit için).
+	 * Loga yalnızca tarihler ve sayılar yazılır.
+	 */
+	async listOrdersInRange(range: OrderDateRange): Promise<OrderList> {
+		const received: unknown[] = [];
+		let total = 1;
+		let pages = 0;
+		for (let page = 1; page <= total && page <= MAX_ORDER_PAGES; page++) {
+			const res = await this.listOrders(page, ORDER_PAGE_SIZE, range);
+			received.push(...res.orders);
 			total = res.totalPages;
+			pages = page;
 		}
-		return all;
+		const orders = received.filter((o) => {
+			const day = orderDay(o);
+			// Tarihi okunamayan sipariş elenmez: parseShopierOrder hatayı gösterir.
+			return day === null || (day >= range.since && (!range.until || day <= range.until));
+		});
+		const days = received.map(orderDay).filter((d): d is string => d !== null).sort();
+		const truncated = total > MAX_ORDER_PAGES;
+		console.log('shopier.orders.list', {
+			since: range.since,
+			until: range.until ?? null,
+			pages,
+			totalPages: total,
+			received: received.length,
+			outOfRange: received.length - orders.length,
+			oldest: days[0] ?? null,
+			newest: days[days.length - 1] ?? null,
+			truncated,
+		});
+		return { orders, truncated };
 	}
 
 	private async get(url: string): Promise<Response> {

@@ -9,6 +9,7 @@ import { runBackfill } from '../admin/backfill';
 import type { ContactDefaults } from '../customers/normalize';
 import { orderKvKey, type KvLike, type ParasutRequester } from '../customers/sync';
 import { createDraftInvoices } from '../invoices/create';
+import { trDateDaysAgo } from '../dates';
 import { parseShopierOrder } from '../shopier/types';
 
 /** Geriye bakılan gün sayısı (TR yerel tarihi). */
@@ -21,7 +22,8 @@ export const SWEEP_DAYS = 7;
 export const SWEEP_MAX_ORDERS = 8;
 
 export interface SweepDeps {
-	listOrders: () => Promise<unknown[]>;
+	/** since: TR yerel YYYY-MM-DD; Shopier'den bu tarihten itibaren istenir. */
+	listOrders: (since: string) => Promise<unknown[]>;
 	kv: KvLike;
 	parasut: ParasutRequester;
 	vatRate: number;
@@ -39,15 +41,11 @@ export interface SweepSummary {
 	invoices: Array<{ orderId: string; action: string; invoiceId?: string; totalMatches?: boolean | null; reason?: string; error?: string }>;
 }
 
-/** now'dan `days` gün önce, TR saatine göre YYYY-MM-DD. */
-export function trDateDaysAgo(now: Date, days: number): string {
-	const d = new Date(now.getTime() - days * 24 * 3600 * 1000);
-	return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(d);
-}
+export { trDateDaysAgo } from '../dates';
 
 export async function runDailySweep(deps: SweepDeps): Promise<SweepSummary> {
 	const since = trDateDaysAgo(deps.now?.() ?? new Date(), SWEEP_DAYS);
-	const raw = await deps.listOrders();
+	const raw = await deps.listOrders(since);
 
 	// Penceredeki ödenmiş siparişlerden KV'de faturası kayıtlı olmayanlar.
 	// (Elle kesilmiş faturası olanlar da burada kalır; 1b onları eşleştirip atlar.)

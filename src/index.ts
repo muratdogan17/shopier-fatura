@@ -31,6 +31,8 @@ import { type CompleteAuthorizationResult, getTokenStore } from './parasut/token
 import { isAdminPassword, isAuthorizedAdmin, isSameOriginPost, unauthorizedResponse } from './security';
 import { clearSessionCookieHeader, createSessionToken, safeNext, sessionCookieHeader } from './admin/session';
 import { ShopierClient } from './shopier/client';
+import { DEFAULT_RANGE_DAYS, isIsoDate, parseSince, rangeView, trDateDaysAgo } from './dates';
+import type { ContactReview } from './customers/sync';
 import { parseShopierOrder } from './shopier/types';
 import { diagnoseWebhook } from './shopier/webhook-diagnose';
 import { describeWebhookForLog } from './shopier/webhook-log';
@@ -86,10 +88,11 @@ function countingParasut(client: ParasutRequester): ParasutRequester & { count: 
 	};
 }
 
-/** Bugünden 7 gün önce, TR saatine göre YYYY-MM-DD. */
-function defaultSince(): string {
-	const d = new Date(Date.now() - 7 * 24 * 3600 * 1000);
-	return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(d);
+/** Bekleyen kararların ad soyadları: en eski bekleyen siparişin gününden itibaren Shopier listesi. */
+async function reviewNames(shopier: ShopierClient, reviews: ContactReview[]): Promise<Map<string, string>> {
+	if (!reviews.length) return new Map();
+	const since = reviews.map((r) => r.orderDate).sort()[0];
+	return orderNames((await shopier.listOrdersInRange({ since })).orders);
 }
 
 /**
@@ -187,21 +190,22 @@ async function adminHome(req: Request, env: Env): Promise<Response> {
 async function adminInvoices(req: Request, url: URL, env: Env): Promise<Response> {
 	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse(req);
 	const filter = parseInvoiceFilter(url.searchParams.get('durum'));
-	const rawSince = url.searchParams.get('since') || undefined;
-	if (rawSince && !/^\d{4}-\d{2}-\d{2}$/.test(rawSince)) {
-		return html(renderMessagePage('Geçersiz istek', 'error', 'since=YYYY-MM-DD olmalı'), 400);
-	}
+	const now = new Date();
+	const parsedSince = parseSince(url.searchParams.get('since'), now);
+	if ('error' in parsedSince) return html(renderMessagePage('Geçersiz istek', 'error', esc(parsedSince.error)), 400);
+	const { since } = parsedSince;
 	if (!(await getTokenStore(env).status()).linked) return notLinkedPage();
 
 	const started = Date.now();
-	const rawOrders = await new ShopierClient({ pat: env.SHOPIER_PAT }).listAllOrders();
+	const list = await new ShopierClient({ pat: env.SHOPIER_PAT }).listOrdersInRange({ since });
+	const rawOrders = list.orders;
 	const shopierMs = Date.now() - started;
 	const parasut = countingParasut(createParasutClient(env));
-	const rows = await buildInvoiceReport({ listOrders: async () => rawOrders, kv: env.TOKENS, parasut }, rawSince);
+	const rows = await buildInvoiceReport({ listOrders: async () => rawOrders, kv: env.TOKENS, parasut }, since);
 	const counts: Record<string, number> = {};
 	for (const r of rows) counts[r.state] = (counts[r.state] ?? 0) + 1;
-	console.log('admin.invoices', { since: rawSince ?? null, ms: Date.now() - started, shopierMs, parasutRequests: parasut.count(), counts, errors: rows.filter((r) => r.state === 'error').map((r) => ({ orderId: r.orderId, error: r.error })) });
-	return html(renderInvoicesPage(rows, filter, rawSince, orderNames(rawOrders), env.PARASUT_COMPANY_ID));
+	console.log('admin.invoices', { since, truncated: list.truncated, ms: Date.now() - started, shopierMs, parasutRequests: parasut.count(), counts, errors: rows.filter((r) => r.state === 'error').map((r) => ({ orderId: r.orderId, error: r.error })) });
+	return html(renderInvoicesPage(rows, filter, since, orderNames(rawOrders), env.PARASUT_COMPANY_ID, rangeView(since, now, list.truncated)));
 }
 
 /**
@@ -212,24 +216,35 @@ async function adminCreateInvoices(req: Request, url: URL, env: Env): Promise<Re
 	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse(req);
 	const apply = req.method === 'POST';
 	let only: string | undefined;
+	let rawSince = url.searchParams.get('since');
 	if (apply) {
 		if (!sameOrigin(req, url)) return text('Geçersiz köken.', 403);
-		const raw = (await req.formData()).get('only');
+		const form = await req.formData();
+		const raw = form.get('only');
 		if (typeof raw === 'string' && raw) {
 			if (!/^\d+$/.test(raw)) return html(renderMessagePage('Geçersiz sipariş ID', 'error', ''), 400);
 			only = raw;
 		}
+		const formSince = form.get('since');
+		rawSince = typeof formSince === 'string' ? formSince : null;
 	}
+	const now = new Date();
+	const parsedSince = parseSince(rawSince, now);
+	if ('error' in parsedSince) return html(renderMessagePage('Geçersiz istek', 'error', esc(parsedSince.error)), 400);
+	const { since } = parsedSince;
 	const vatRate = parseVatRate(env.VAT_RATE);
 	if (vatRate === null) return text('VAT_RATE geçersiz (ör. "20").', 500);
 	if (!(await getTokenStore(env).status()).linked) return notLinkedPage();
 
 	const started = Date.now();
-	const rawOrders = await new ShopierClient({ pat: env.SHOPIER_PAT }).listAllOrders();
+	const list = await new ShopierClient({ pat: env.SHOPIER_PAT }).listOrdersInRange({ since });
+	const rawOrders = list.orders;
 	const parasut = countingParasut(createParasutClient(env));
 	const result = await createDraftInvoices({ rawOrders, kv: env.TOKENS, parasut, vatRate }, { apply, only });
 	console.log('admin.invoices.create', {
 		apply,
+		since,
+		truncated: list.truncated,
 		ms: Date.now() - started,
 		parasutRequests: parasut.count(),
 		only: only ?? null,
@@ -244,7 +259,7 @@ async function adminCreateInvoices(req: Request, url: URL, env: Env): Promise<Re
 			...('error' in o ? { error: o.error } : {}),
 		})),
 	});
-	return html(renderDraftInvoicesPage(result, apply, vatRate, orderNames(rawOrders), env.PARASUT_COMPANY_ID));
+	return html(renderDraftInvoicesPage(result, apply, vatRate, orderNames(rawOrders), env.PARASUT_COMPANY_ID, rangeView(since, now, list.truncated)));
 }
 
 /**
@@ -254,7 +269,11 @@ async function adminBackfill(req: Request, url: URL, env: Env): Promise<Response
 	if (!(await isAuthorizedAdmin(req, env.ADMIN_PASSWORD))) return unauthorizedResponse(req);
 
 	const dryRun = req.method === 'GET';
-	if (dryRun && !url.searchParams.has('since')) return html(renderBackfillFormPage(defaultSince()));
+	const now = new Date();
+	if (dryRun && !url.searchParams.has('since')) {
+		const since = trDateDaysAgo(now, DEFAULT_RANGE_DAYS);
+		return html(renderBackfillFormPage(since, rangeView(since, now)));
+	}
 
 	let input = url.searchParams;
 	if (!dryRun) {
@@ -267,7 +286,8 @@ async function adminBackfill(req: Request, url: URL, env: Env): Promise<Response
 	if (!(await getTokenStore(env).status()).linked) return notLinkedPage();
 
 	const started = Date.now();
-	const rawOrders = await new ShopierClient({ pat: env.SHOPIER_PAT }).listAllOrders();
+	const list = await new ShopierClient({ pat: env.SHOPIER_PAT }).listOrdersInRange({ since: params.since });
+	const rawOrders = list.orders;
 	const parasut = countingParasut(createParasutClient(env));
 	const result = await runBackfill(params, {
 		listOrders: async () => rawOrders,
@@ -280,11 +300,12 @@ async function adminBackfill(req: Request, url: URL, env: Env): Promise<Response
 		ms: Date.now() - started,
 		parasutRequests: parasut.count(),
 		since: params.since,
+		truncated: list.truncated,
 		matched: result.matched,
 		remaining: result.remaining,
 		outcomes: result.outcomes.map((o) => ({ orderId: o.orderId, action: o.action, ...('error' in o ? { error: o.error } : {}) })),
 	});
-	return html(renderBackfillPage(result, orderNames(rawOrders), env.PARASUT_COMPANY_ID));
+	return html(renderBackfillPage(result, orderNames(rawOrders), env.PARASUT_COMPANY_ID, rangeView(params.since, now, list.truncated)));
 }
 
 const backToInvoices = `<a class="${LINK}" href="/admin/invoices">Fatura durumuna dön</a>`;
@@ -314,9 +335,15 @@ async function adminMarkInvoice(req: Request, url: URL, env: Env): Promise<Respo
 	if (typeof invoiceId !== 'string' || !/^\d{1,15}$/.test(invoiceId.trim())) {
 		return html(renderMessagePage('Geçersiz fatura ID', 'error', `Paraşüt fatura ID'si yalnızca rakam olmalı. ${backToInvoices}`), 400);
 	}
+	const orderDate = form.get('date');
+	if (typeof orderDate !== 'string' || !isIsoDate(orderDate)) {
+		return html(renderMessagePage('Sipariş tarihi eksik', 'error', `Fatura durumu sayfasını yenileyip tekrar deneyin. ${backToInvoices}`), 400);
+	}
 	if (!(await getTokenStore(env).status()).linked) return notLinkedPage();
 
-	const raw = (await new ShopierClient({ pat: env.SHOPIER_PAT }).listAllOrders()).find((r) => String((r as { id?: unknown })?.id) === orderId);
+	// Yalnızca siparişin günü istenir: tarihsiz Shopier listesi son 60 günle sınırlı.
+	const { orders } = await new ShopierClient({ pat: env.SHOPIER_PAT }).listOrdersInRange({ since: orderDate, until: orderDate });
+	const raw = orders.find((r) => String((r as { id?: unknown })?.id) === orderId);
 	const parsed = raw ? parseShopierOrder(raw) : null;
 	if (!parsed?.ok || parsed.order.paymentStatus !== 'paid') {
 		return html(renderMessagePage("Sipariş Shopier'de bulunamadı", 'error', `Ödenmiş bir sipariş olmalı. ${backToInvoices}`), 404);
@@ -344,7 +371,7 @@ async function adminContactReview(req: Request, url: URL, env: Env): Promise<Res
 	if (req.method === 'GET') {
 		const reviews = await listPendingReviews(env.TOKENS);
 		// Ad soyad için Shopier'e yalnızca bekleyen karar varsa gidilir.
-		return html(renderContactReviewPage(reviews, undefined, reviews.length ? orderNames(await shopier.listAllOrders()) : undefined, env.PARASUT_COMPANY_ID));
+		return html(renderContactReviewPage(reviews, undefined, await reviewNames(shopier, reviews), env.PARASUT_COMPANY_ID));
 	}
 
 	if (!sameOrigin(req, url)) return text('Geçersiz köken.', 403);
@@ -359,12 +386,12 @@ async function adminContactReview(req: Request, url: URL, env: Env): Promise<Res
 	else return html(renderMessagePage('Geçersiz karar', 'error', ''), 400);
 	if (!(await getTokenStore(env).status()).linked) return notLinkedPage();
 
-	const rawOrders = await shopier.listAllOrders();
-	const names = orderNames(rawOrders);
+	let decidedDay: unknown[] = [];
 	const result = await decideReview(orderId, decision, {
 		kv: env.TOKENS,
 		parasut: createParasutClient(env),
-		listOrders: async () => rawOrders,
+		// Yalnızca siparişin günü istenir: tarihsiz Shopier listesi son 60 günle sınırlı.
+		listOrders: async (orderDate) => (decidedDay = (await shopier.listOrdersInRange({ since: orderDate, until: orderDate })).orders),
 		contactDefaults: contactDefaultsFromEnv(env),
 	});
 	console.log('admin.contacts.review', { orderId, decision: decision.kind, ...(result.ok ? { outcome: result.outcome } : { error: result.error }) });
@@ -373,7 +400,7 @@ async function adminContactReview(req: Request, url: URL, env: Env): Promise<Res
 	if (!result.ok) flash = { tone: 'error', title: 'Karar uygulanamadı', body: esc(result.error) };
 	else if (result.outcome.action === 'linked' || result.outcome.action === 'created') {
 		const verb = result.outcome.action === 'linked' ? 'mevcut müşteriye bağlandı' : 'için yeni müşteri oluşturuldu';
-		const who = names.get(orderId);
+		const who = orderNames(decidedDay).get(orderId);
 		flash = {
 			tone: 'success',
 			title: `${who ? `${who} (${orderId})` : orderId} ${verb}`,
@@ -381,7 +408,8 @@ async function adminContactReview(req: Request, url: URL, env: Env): Promise<Res
 		};
 	} else if (result.outcome.action === 'error') flash = { tone: 'error', title: 'Paraşüt hatası', body: esc(result.outcome.error) };
 	else flash = { tone: 'success', title: `${orderId}: ${result.outcome.action}`, body: '' };
-	return html(renderContactReviewPage(await listPendingReviews(env.TOKENS), flash, names, env.PARASUT_COMPANY_ID));
+	const pending = await listPendingReviews(env.TOKENS);
+	return html(renderContactReviewPage(pending, flash, await reviewNames(shopier, pending), env.PARASUT_COMPANY_ID));
 }
 
 /** wrangler var'larından müşteri varsayılanları (tek yerden). */
@@ -463,7 +491,7 @@ async function dailySweep(env: Env): Promise<void> {
 	}
 	const shopier = new ShopierClient({ pat: env.SHOPIER_PAT });
 	const summary = await runDailySweep({
-		listOrders: () => shopier.listAllOrders(),
+		listOrders: async (since) => (await shopier.listOrdersInRange({ since })).orders,
 		kv: env.TOKENS,
 		parasut: createParasutClient(env),
 		vatRate,

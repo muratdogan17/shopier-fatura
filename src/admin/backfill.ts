@@ -1,3 +1,4 @@
+import { isIsoDate } from '../dates';
 import type { ContactDefaults } from '../customers/normalize';
 import { type ContactOutcome, type KvLike, type ParasutRequester, syncOrderContact } from '../customers/sync';
 import { parseShopierOrder, type ShopierOrder } from '../shopier/types';
@@ -27,7 +28,7 @@ export interface BackfillResult {
 /** ?since=YYYY-MM-DD&limit=N doğrulaması. */
 export function parseBackfillParams(input: URLSearchParams, dryRun: boolean): BackfillParams | { error: string } {
 	const since = input.get('since') ?? '';
-	if (!/^\d{4}-\d{2}-\d{2}$/.test(since)) return { error: 'since=YYYY-MM-DD gerekli' };
+	if (!isIsoDate(since)) return { error: 'since=YYYY-MM-DD gerekli' };
 	const rawLimit = input.get('limit');
 	const limit = rawLimit === null ? MAX_ORDERS_PER_RUN : Number(rawLimit);
 	if (!Number.isInteger(limit) || limit < 1 || limit > MAX_ORDERS_PER_RUN) {

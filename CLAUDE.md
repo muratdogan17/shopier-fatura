@@ -31,10 +31,13 @@ Stack: Cloudflare Workers + TypeScript, KV namespace (binding `TOKENS`), Durable
 - Shopier tarafı: "listelenmeyen uygulama", yalnızca okuma izinleri, webhook olayları `order.created`, `refund.requested`, `refund.updated`. Kimlik doğrulama Kişisel Erişim Anahtarı (PAT) ile; Shopier OAuth akışı kullanılmıyor.
 
 ## Shopier API: bildiklerimiz ve teyit edilmesi gerekenler
-developer.shopier.com otomatik erişimi engelliyor. İlk bilgiler resmi olmayan SDK'lardan (AdisGroup/shopier-go, tugcebostan/woocommerce-shopier-integration) çıkarıldı; "teyit edildi" yazanlar gerçek API yanıtlarıyla doğrulandı.
+developer.shopier.com otomatik erişimi engelliyor. İlk bilgiler resmi olmayan SDK'lardan (AdisGroup/shopier-go, tugcebostan/woocommerce-shopier-integration) çıkarıldı; "teyit edildi" yazanlar gerçek API yanıtlarıyla doğrulandı, "dokümanda" yazanlar kullanıcının 2026-12-02'de paylaştığı resmi "List all orders" sayfasından.
 - Auth: `Authorization: Bearer <PAT>` (teyit edildi).
 - Base URL: `https://api.shopier.com/v1` (teyit edildi: `GET /orders` → HTTP 200).
 - Sipariş listesi: `GET /orders?page=&limit=` (teyit edildi; `limit=50` çalışıyor). Yanıt doğrudan sipariş dizisi.
+  - Dokümanda: `limit` 1–50 (varsayılan 10); `sort` `dateDesc` (varsayılan) / `dateAsc`; `dateStart` / `dateEnd` (`yyyy-MM-ddTHH:mm:ss+0300`); ayrıca `fulfillmentStatus`, `refundType`, `customerEmail`, `customerPhone`, `productId` filtreleri.
+  - **Dokümanda: `dateStart`/`dateEnd` verilmezse yalnızca SON 60 GÜN döner.** Bu yüzden kod her listede `dateStart` gönderir (`listOrdersInRange`, TR günü 00:00:00+0300; `dateEnd` 23:59:59+0300) ve `sort=dateDesc`. Gerçek API'nin bu parametreleri uyguladığı TEYİT EDİLMEDİ: aralık dışı gelenler kodda da süzülür ve `shopier.orders.list` logunda `outOfRange`, `oldest`, `newest`, `totalPages`, `truncated` yazılır.
+  - Listeleme en fazla `MAX_ORDER_PAGES` (20) × 50 sipariş okur; aşılırsa (en eski siparişler eksik) panel uyarı gösterir.
 - Sipariş detayı: `GET /orders/{id}` (TEYİT EDİLMEDİ).
 - Pagination header'ları: `Shopier-Pagination-Page`, `-Limit`, `-Total-Pages`, `-Total-Items` (teyit edildi). 429'da `Retry-After` (TEYİT EDİLMEDİ).
 - Sipariş şekli (gerçek siparişlerin alan özeti, değerler görülmeden; tipler `src/shopier/types.ts`):
@@ -43,7 +46,7 @@ developer.shopier.com otomatik erişimi engelliyor. İlk bilgiler resmi olmayan 
   - Telefon formatı `+99 999 999 99 99` (ülke kodu dahil). Tarih `YYYY-MM-DDTHH:MM:SS+0300`. ID 9 haneli string.
   - Tutarlar string (`"999.99"`): `totals.{subtotal,discount,shipping,total}`, `lineItems[].{price,total}`. `lineItems[].quantity` sayı.
   - Gözlenen değerler: `status` `fulfilled`, `paymentStatus` `paid`, `paymentMethod` `creditCard`/`debitCard`, `currency` `TRY`, `lineItems[].type` `digital`.
-  - Vergi numarası / vergi dairesi alanı yok → kurumsal alıcı tespit edilemiyor, tüm müşteriler `person`.
+  - Vergi numarası / vergi dairesi alanı yok → kurumsal alıcı tespit edilemiyor, tüm müşteriler `person`. (Dokümanda `billingInfo.taxNumber` / `taxOffice` var; yalnızca satıcı özel bir uygulamayla toplarsa dolu. Gözlenen siparişlerde `billingInfo` boş. Kullanılmıyor.)
 - Webhook imzası: `Shopier-Signature` header'ı, ham gövde üzerinden HMAC-SHA256, anahtar webhook token'ı (TEYİT EDİLMEDİ). Encoding (hex/base64) BİLİNMİYOR. Webhook payload şekli BİLİNMİYOR.
 
 ## Paraşüt API v4
@@ -82,6 +85,7 @@ Kaynak: `https://devhub.parasut.com/openapi.json` (API V4 4.1.0) ve `/oauth-rehb
 - Fatura taslak kalır; resmileştirme ve tahsilat yapılmaz.
 
 ## Admin arayüzü
+- Tarih aralığı (karar 2026-12-02): Fatura durumu, taslak fatura ve müşteri aktarımı `?since=YYYY-MM-DD` ile çalışır; boşsa **son 7 gün**. Hazır seçenekler son 7 gün / 2 hafta / 1 ay (30 gün) / 2 ay (60 gün) (`src/dates.ts`), ayrıca serbest başlangıç tarihi. Gelecek tarih reddedilir. Taslak fatura formları ve "taslak oluştur" linki seçili tarihi taşır. Tek sipariş arayan işlemler (faturalı işaretle, müşteri kararı) Shopier'den yalnızca siparişin gününü ister (işaretle formu `date` gönderir; karar `review.orderDate`'i kullanır). Günlük cron son 7 günü `dateStart` ile ister.
 - `/admin` (genel durum), `/admin/invoices` (fatura durumu), `/admin/invoices/create`, `/admin/invoices/mark` (POST, faturalı işaretle / kaldır), `/admin/backfill`, `/admin/contacts/review` (müşteri onayı), `/admin/contacts/defaults` (eksik müşteri bilgileri). Her yazma işlemi önce deneme modunda açılır.
 - Giriş (karar 2026-12-01, Basic Auth'un yerine): `/admin/login` şifreyi (`ADMIN_PASSWORD`, sabit zamanlı) doğrular ve `__Host-sf_session` çerezini verir (`Secure; HttpOnly; SameSite=Strict`, 7 gün, `src/admin/session.ts`). Çerez yalnızca bitiş zamanı + HMAC-SHA256 imzası; sunucuda oturum kaydı yok (KV yazma sınırı). İmza anahtarı `ADMIN_PASSWORD`'den türetilir: şifre değişince tüm oturumlar düşer; tek tek oturum iptali yok. Oturumsuz GET `/admin/login?next=`'e 302, POST 401. `next` yalnızca `/admin...`, `/parasut/oauth/start`, `/parasut/status` (açık yönlendirme yok). `POST /admin/logout` çerezi siler. Giriş denemelerinde hız sınırı YOK.
 - POST'lar (giriş/çıkış dahil) yalnızca aynı kökenden (Origin; Origin `null` ise `Sec-Fetch-Site: same-origin`).
